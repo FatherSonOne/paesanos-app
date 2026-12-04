@@ -1,0 +1,6 @@
+{
+  "name": "paesanos/reservation-payments",
+  "description": "Internal reservation payment requests for Paesano’s Italian",
+  "type": "wordpress-plugin",
+  "require": { "php": ">=8.1", "stripe/stripe-php": "^19 || ^20" }
+}

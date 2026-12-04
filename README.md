@@ -1,6 +1,25 @@
 # Paesano’s reservation payments
 
-Planning repository for a staff-only WordPress plugin on the restaurant’s existing WP Engine site. Intended Windows checkout path is `C:\Dev\paesanos-app`. Application implementation and service changes await owner approval.
+A staff-only WordPress plugin for Paesano’s Italian. Guest mail comes from `reservations@paesanositalian.com` and replies go to **frankie@paesanositalian.com**. The default local mode captures emails and uses a deliberately inactive checkout URL.
+
+## Run locally on Windows
+
+Install Docker Desktop with Linux containers. From PowerShell in `C:\Dev\paesanos-app`, run:
+
+```powershell
+docker compose run --rm dependencies install --no-dev --prefer-dist
+docker compose up -d
+```
+
+Open [local WordPress](http://localhost:8090), finish the local WordPress setup and sign in with the administrator you create. Under **Plugins**, activate **Paesano’s Reservation Payments**. Open **Reservation payments**, enter a sample email, choose **Send payment link**, and expand **Read email** in the request row. WordPress **Users** can assign the **Reservation staff** role to named staff accounts. Use an MFA plugin or identity provider to enforce MFA for staff and administrators on a hosted site.
+
+To run the integration suite from PowerShell, use the following command. It creates a temporary WordPress installation under its own database table prefix, exercises the plugin with local fixtures, and removes those test tables on exit. Stripe and email HTTP requests are intercepted.
+
+```powershell
+cmd /c "docker compose exec -T wordpress php < tests/integration.php"
+```
+
+Use `docker compose stop` to stop the local site and keep its data.
 
 ## Staff workflow
 
@@ -67,4 +86,21 @@ Use an isolated staging database, test-mode counterpart of the Payment Link, sep
 | Mail rejection, acceptance timeout or bounce | Paid status preserved, safe retry or provider reconciliation |
 | Wrong link, amount, currency, mode, unknown reference or invalid signature | No automatic confirmation |
 
-Before implementation, confirm staging access, the monitored reply inbox, existing mail provider, and the PAESANOS INC Payment Link ID, custom fields and authorization wording. Proposed sender is reservations@paesanositalian.com with domain authentication. Proposed Reply-To is the published restaurant inbox, paesanositalian@bellsouth.net, pending staff confirmation.
+## Environment configuration for a future staging test
+
+The plugin reads these constants from the environment-specific WordPress configuration, outside the plugin and Git. Confirm the PAESANOS INC account ID, Payment Link ID, checkout custom-field keys and no-show authorization in Stripe before configuring staging. Use separate databases, credentials and endpoint secrets for staging and production.
+
+| Constant | Purpose |
+| --- | --- |
+| `PAESANOS_MODE` | Defaults to `preview`. Use `test` on staging. Production uses `live` and the existing production URL. |
+| `PAESANOS_TEST_LINK` | Full test-mode Stripe Payment Link URL. |
+| `PAESANOS_ACCOUNT_ID`, `PAESANOS_LINK_ID` | The restaurant’s `acct_…` and the environment’s `plink_…`. |
+| `PAESANOS_STRIPE_KEY`, `PAESANOS_STRIPE_WEBHOOK_SECRET` | Environment-specific server key with account and Checkout Session read access, and endpoint signing secret. |
+| `PAESANOS_FIELD_MAP` | PHP array mapping verified checkout keys to `book_date`, `book_time`, `party_size`, or `ignore`. Unmapped populated fields hold confirmation for review. Use separate fields for direct mapping. Ambiguous free-text entries require review against the book. |
+| `PAESANOS_SEND_EMAIL` | Defaults to boolean false. With sending off, email is captured for preview. Captured messages stay previews if sending is later enabled. |
+| `PAESANOS_RESEND_KEY`, `PAESANOS_RESEND_WEBHOOK_SECRET` | Resend API key and signing secret for delivery events. Authenticate the sender domain before enabling outbound email. |
+| `PAESANOS_TEST_RECIPIENTS` | PHP array of staff-controlled test recipient addresses allowed to receive staging mail. |
+
+The Stripe endpoint is `/wp-json/paesanos/v1/stripe`. Subscribe to `checkout.session.completed`, `checkout.session.async_payment_succeeded` and `checkout.session.async_payment_failed`. The Resend endpoint is `/wp-json/paesanos/v1/delivery` for `email.delivered`, `email.bounced`, `email.failed` and `email.suppressed`. With plain WordPress permalinks, use `/?rest_route=/paesanos/v1/stripe` and `/?rest_route=/paesanos/v1/delivery`. Configure the host to run due WordPress cron events every minute independently of site traffic. **Sent** records provider acceptance, **Delivered** records the signed delivery callback.
+
+For the first staging checkout, use the actual personalized test link from a captured email, a Stripe test payment method, and the isolated staging webhook. Inspect the request and confirmation before enabling any outbound email. The offline tests exercise signed event handling with simulated Stripe API responses and email delivery.

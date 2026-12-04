@@ -1,0 +1,222 @@
+<?php
+// Run with the repository's local Compose service. All external transports are replaced.
+namespace Paesanos\Reservations;
+if (PHP_SAPI !== 'cli' || getenv('WORDPRESS_DB_HOST') !== 'db' || !is_file('/.dockerenv')) {
+    exit("Use the local Compose command in README.md.\n");
+}
+$prefix = 'pae_test_' . bin2hex(random_bytes(5)) . '_';
+putenv("WORDPRESS_TABLE_PREFIX=$prefix");
+$_SERVER['HTTP_HOST'] = 'localhost:8090';
+$_SERVER['REQUEST_URI'] = '/';
+define('WP_INSTALLING', true);
+define('DISABLE_WP_CRON', true);
+define('WP_HTTP_BLOCK_EXTERNAL', true);
+define('PAESANOS_MODE', 'test');
+define('PAESANOS_STRIPE_KEY', 'sk_test_fixture');
+define('PAESANOS_ACCOUNT_ID', 'acct_fixture');
+define('PAESANOS_LINK_ID', 'plink_fixture');
+define('PAESANOS_STRIPE_WEBHOOK_SECRET', 'whsec_localfixture');
+define('PAESANOS_TEST_LINK', 'https://buy.stripe.com/test_fixture');
+define('PAESANOS_SEND_EMAIL', true);
+define('PAESANOS_TEST_RECIPIENTS', ['guest@example.test']);
+define('PAESANOS_RESEND_KEY', 'test_outbound_disabled');
+define('PAESANOS_RESEND_WEBHOOK_SECRET', 'whsec_' . base64_encode('fixture'));
+define('PAESANOS_FIELD_MAP', ['date' => 'book_date', 'time' => 'book_time', 'size' => 'party_size']);
+$GLOBALS['wp_filter']['pre_wp_mail'][10][] = ['function' => static fn() => true, 'accepted_args' => 1];
+require '/var/www/html/wp-load.php';
+global $wpdb;
+if ($wpdb->prefix !== $prefix) {
+    exit("Expected an isolated WordPress table prefix.\n");
+}
+register_shutdown_function(static function () use ($wpdb, $prefix) {
+    $tables = $wpdb->get_col($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($prefix) . '%'));
+    foreach ($tables as $table) {
+        if (str_starts_with($table, $prefix) && preg_match('/^[a-zA-Z0-9_]+$/D', $table)) {
+            $wpdb->query("DROP TABLE \x60$table\x60");
+        }
+    }
+});
+require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+require_once ABSPATH . 'wp-admin/includes/plugin.php';
+wp_install('Local tests', 'local-manager', 'staff@example.test', false, '', wp_generate_password(32));
+wp_installing(false);
+$plugin = 'paesanos-payments/paesanos-payments.php';
+$result = activate_plugin($plugin);
+if (is_wp_error($result)) {
+    throw new \RuntimeException($result->get_error_message());
+}
+wp_set_current_user(1);
+sdk();
+function expect($yes, string $message): void {
+    if (!$yes) {
+        throw new \RuntimeException("Failed: $message");
+    }
+    echo "OK  $message\n";
+}
+function job(string $ref, string $kind): ?array {
+    global $wpdb;
+    return $wpdb->get_row($wpdb->prepare('SELECT * FROM ' . table('mail') . ' WHERE ref=%s AND kind=%s', $ref, $kind), ARRAY_A);
+}
+class LocalStripe implements \Stripe\HttpClient\ClientInterface {
+    public array $sessions = [];
+    public function request($method, $absUrl, $headers, $params, $hasFile, $apiMode = 'v1', $maxNetworkRetries = null) {
+        $path = parse_url($absUrl, PHP_URL_PATH);
+        if ($path === '/v1/account') {
+            $body = ['object' => 'account', 'id' => PAESANOS_ACCOUNT_ID];
+        } elseif (str_starts_with($path, '/v1/checkout/sessions/')) {
+            $body = $this->sessions[basename($path)];
+        } else {
+            throw new \RuntimeException('Unexpected Stripe operation');
+        }
+        return [json_encode($body), 200, []];
+    }
+}
+$stripe = new LocalStripe();
+\Stripe\ApiRequestor::setHttpClient($stripe);
+function sample(string $ref, string $id): array {
+    return ['id' => $id, 'object' => 'checkout.session', 'mode' => 'payment', 'status' => 'complete',
+        'payment_status' => 'paid', 'amount_total' => 5000, 'currency' => 'usd', 'payment_intent' => 'pi_' . $id,
+        'client_reference_id' => $ref, 'payment_link' => PAESANOS_LINK_ID, 'livemode' => false,
+        'customer_details' => ['email' => 'other-payer@example.test'], 'custom_fields' => []];
+}
+function notify_stripe(array $s, string $type = 'checkout.session.completed', string $eid = '', bool $signed = true): int {
+    global $stripe;
+    $stripe->sessions[$s['id']] = $s;
+    $payload = json_encode(['id' => $eid ?: 'evt_' . bin2hex(random_bytes(8)), 'object' => 'event', 'livemode' => $s['livemode'],
+        'type' => $type, 'data' => ['object' => $s]]);
+    $t = time();
+    $sig = $signed ? hash_hmac('sha256', "$t.$payload", PAESANOS_STRIPE_WEBHOOK_SECRET) : 'wrong';
+    $req = new \WP_REST_Request('POST', '/paesanos/v1/stripe');
+    $req->set_header('Stripe-Signature', "t=$t,v1=$sig");
+    $req->set_body($payload);
+    return rest_do_request($req)->get_status();
+}
+function delivery(string $type, string $id, bool $signed = true, array $tags = []): int {
+    $t = time();
+    $body = json_encode(['type' => $type, 'data' => ['email_id' => $id, 'tags' => $tags]]);
+    $req = new \WP_REST_Request('POST', '/paesanos/v1/delivery');
+    $req->set_body($body);
+    $req->set_header('svix-id', 'evt_local');
+    $req->set_header('svix-timestamp', (string) $t);
+    $mac = base64_encode(hash_hmac('sha256', "evt_local.$t.$body", 'fixture', true));
+    $req->set_header('svix-signature', $signed ? "v1,$mac" : 'bad');
+    return rest_do_request($req)->get_status();
+}
+$transport = 'ok';
+$sends = [];
+add_filter('pre_http_request', static function ($pre, $args, $url) use (&$transport, &$sends) {
+    if ($url !== 'https://api.resend.com/emails') {
+        return new \WP_Error('test', 'Blocked by offline test.');
+    }
+    $sends[] = $args;
+    if ($transport === 'timeout') {
+        return new \WP_Error('timeout', 'Simulated timeout.');
+    }
+    return ['headers' => [], 'body' => json_encode(['id' => sha1($args['headers']['Idempotency-Key'])]),
+        'response' => ['code' => $transport === 'reject' ? 422 : 200]];
+}, 10, 3);
+$a = bin2hex(random_bytes(16));
+$b = bin2hex(random_bytes(16));
+$email = 'guest@example.test';
+create_request($a, $email, [], 1);
+create_request($a, $email, [], 1);
+create_request($b, $email, ['book_time' => '18:30'], 1);
+$request = json_decode(job($a, 'request')['payload'], true);
+expect($request['reply_to'] === REPLY_TO && REPLY_TO === 'frankie@paesanositalian.com', 'Guest replies route to Frankie');
+expect(substr_count($request['html'], PAESANOS_TEST_LINK . '?client_reference_id=' . $a) === 3 &&
+    !str_contains($request['html'], '[date]') && !str_contains($request['text'], 'Party of'), 'Email-only copy, personalized button and fallback');
+expect((int) $wpdb->get_var('SELECT COUNT(*) FROM ' . table('mail')) === 2, 'Double-click deduplicated and repeat booking independent');
+$s = sample($b, 'cs_second');
+$s['custom_fields'] = [['key' => 'date', 'type' => 'text', 'text' => ['value' => '2027-04-03']]];
+expect(notify_stripe($s, eid: 'evt_replay') === 200 && booking($b)['payment'] === 'paid' && booking($a)['payment'] === 'awaiting', 'Signed payment matches only the opaque reference');
+notify_stripe($s, eid: 'evt_replay');
+notify_stripe($s, 'checkout.session.async_payment_succeeded');
+$conf = json_decode(job($b, 'confirmation')['payload'], true);
+expect($conf['to'] === [$email] && str_contains($conf['text'], 'April 3, 2027') && str_contains($conf['html'], '6:30 pm') &&
+    $conf['reply_to'] === REPLY_TO && !str_contains($conf['html'], 'Pay $50 Booking Fee'), 'Confirmation uses original recipient and merged details');
+notify_stripe(sample($b, 'cs_duplicate'));
+expect((int) $wpdb->get_var('SELECT COUNT(*) FROM ' . table('mail')) === 3 &&
+    str_contains($wpdb->get_var("SELECT issue FROM " . table('sessions') . " WHERE session_id='cs_duplicate'"), 'Second payment'), 'Duplicate event, session, and payment produce one confirmation');
+$d = sample($a, 'cs_delayed');
+$d['payment_status'] = 'unpaid';
+notify_stripe($d);
+expect(booking($a)['payment'] === 'processing' && !job($a, 'confirmation'), 'Delayed checkout waits');
+notify_stripe($d, 'checkout.session.async_payment_failed');
+notify_stripe($d);
+expect(booking($a)['payment'] === 'awaiting' && !job($a, 'confirmation'), 'Delayed failure survives stale completed event');
+$d['payment_status'] = 'paid';
+notify_stripe($d, 'checkout.session.async_payment_succeeded');
+expect(job($a, 'confirmation') && booking($a)['payment'] === 'paid', 'Delayed success confirms');
+$c = bin2hex(random_bytes(16));
+create_request($c, $email, ['book_time' => '17:00'], 1);
+$s = sample($c, 'cs_conflict');
+$s['custom_fields'] = [['key' => 'time', 'type' => 'text', 'text' => ['value' => '6 pm']]];
+notify_stripe($s);
+expect(booking($c)['payment'] === 'paid' && booking($c)['review'] && !job($c, 'confirmation'), 'Conflicting checkout detail holds confirmation');
+release_booking($c, ['book_time' => '17:00'], 1);
+expect(str_contains(json_decode(job($c, 'confirmation')['payload'], true)['text'], '5:00 pm'), 'Staff can release checked booking');
+$f = bin2hex(random_bytes(16));
+create_request($f, $email, [], 1);
+foreach (['payment_link' => 'plink_other', 'livemode' => true, 'currency' => 'eur', 'amount_total' => 5100, 'mode' => 'setup', 'client_reference_id' => ''] as $key => $value) {
+    $bad = sample($f, 'cs_bad_' . $key);
+    $bad[$key] = $value;
+    expect(notify_stripe($bad) === 200 && !job($f, 'confirmation'), "Reject mismatched $key");
+}
+expect(notify_stripe(sample($f, 'cs_invalid'), signed: false) === 400 && !job($f, 'confirmation'), 'Invalid signature is rejected');
+$transport = 'reject';
+send_job((int) job($b, 'confirmation')['id']);
+expect(booking($b)['payment'] === 'paid' && job($b, 'confirmation')['state'] === 'failed', 'Failed confirmation preserves payment');
+retry_message((int) job($b, 'confirmation')['id'], '', '');
+$transport = 'timeout';
+send_job((int) job($b, 'confirmation')['id']);
+$key = end($sends)['headers']['Idempotency-Key'];
+$wpdb->update(table('mail'), ['next_try' => gmdate('Y-m-d H:i:s')], ['id' => job($b, 'confirmation')['id']]);
+$transport = 'ok';
+send_job((int) job($b, 'confirmation')['id']);
+expect(end($sends)['headers']['Idempotency-Key'] === $key && job($b, 'confirmation')['state'] === 'sent', 'Retry after ambiguous acceptance reuses the same provider key');
+$id = job($b, 'confirmation')['provider_id'];
+expect(delivery('email.delivered', $id, false) === 400 && delivery('email.delivered', $id) === 200 &&
+    job($b, 'confirmation')['state'] === 'delivered', 'Authenticated delivery callback records delivery');
+delivery('email.bounced', $id);
+delivery('email.delivered', $id);
+expect(job($b, 'confirmation')['state'] === 'bounced' && booking($b)['payment'] === 'paid', 'Bounce remains visible after a stale delivery event');
+$wpdb->update(table('mail'), ['first_try' => gmdate('Y-m-d H:i:s', time() - DAY_IN_SECONDS)], ['id' => job($a, 'confirmation')['id']]);
+$count = count($sends);
+send_job((int) job($a, 'confirmation')['id']);
+expect(job($a, 'confirmation')['state'] === 'uncertain' && count($sends) === $count, 'Expired provider key requires manual reconciliation');
+ob_start();
+screen();
+$screen = ob_get_clean();
+expect(str_contains($screen, 'cs_duplicate') && str_contains($screen, 'Delivery failed') && str_contains($screen, 'Check provider'), 'Staff screen exposes payment and mail exceptions');
+expect(get_role('paesanos_reservations')->has_cap(CAP) && !get_role('subscriber')->has_cap(CAP), 'Reservation permission limited to authorized staff');
+
+$early = job($c, 'confirmation');
+$transport = 'timeout';
+send_job((int) $early['id']);
+$tags = ['booking' => $c, 'kind' => 'confirmation', 'generation' => '1'];
+expect(delivery('email.delivered', 'msg_early', true, $tags) === 200 &&
+    job($c, 'confirmation')['state'] === 'delivered', 'Delivery after an acceptance timeout settles the original message');
+send_job((int) job($b, 'request')['id']);
+expect(job($b, 'request')['state'] === 'closed', 'An already-paid booking receives no queued payment reminder');
+
+$parallel = bin2hex(random_bytes(16));
+create_request($parallel, $email, [], 1);
+$session = sample($parallel, 'cs_concurrent');
+$worker = <<<'PHP'
+define('DISABLE_WP_CRON', true);
+define('PAESANOS_MODE', 'test');
+$_SERVER['HTTP_HOST'] = 'localhost:8090';
+require '/var/www/html/wp-load.php';
+Paesanos\Reservations\apply_session($argv[1], 'checkout.session.completed', json_decode($argv[2], true));
+PHP;
+$children = [];
+foreach (['evt_parallel_a', 'evt_parallel_b', 'evt_parallel_a'] as $event) {
+    $children[] = proc_open([PHP_BINARY, '-r', $worker, $event, json_encode($session)], [], $pipes);
+}
+foreach ($children as $child) {
+    if (proc_close($child) !== 0) {
+        throw new \RuntimeException('Concurrent webhook transaction failed.');
+    }
+}
+$count = $wpdb->get_var($wpdb->prepare('SELECT COUNT(*) FROM ' . table('mail') . " WHERE ref=%s AND kind='confirmation'", $parallel));
+expect((int) $count === 1 && booking($parallel)['payment'] === 'paid', 'Concurrent webhook processes commit one confirmation');

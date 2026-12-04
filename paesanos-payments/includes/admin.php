@@ -1,0 +1,188 @@
+<?php
+namespace Paesanos\Reservations;
+defined('ABSPATH') || exit;
+
+add_action('admin_menu', static function () {
+    add_menu_page('Reservation payments', 'Reservation payments', CAP, 'paesanos-payments', __NAMESPACE__ . '\\screen', 'dashicons-tickets-alt');
+});
+function page_url(array $args = []): string {
+    return add_query_arg(['page' => 'paesanos-payments'] + $args, admin_url('admin.php'));
+}
+function begin_action(string $action, string $id): void {
+    echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
+    foreach (['action' => 'paesanos_action', 'operation' => $action, 'target' => $id] as $key => $value) {
+        echo '<input type="hidden" name="' . esc_attr($key) . '" value="' . esc_attr($value) . '">';
+    }
+    wp_nonce_field('paesanos/' . $action . '/' . $id);
+}
+function details_inputs(array $values = []): void {
+    foreach (['book_date' => 'date', 'book_time' => 'time', 'party_size' => 'number'] as $key => $type) {
+        echo '<label>' . esc_html(DETAIL_NAMES[$key]) . ' <input type="' . esc_attr($type) . '" name="' . esc_attr($key) .
+            '" value="' . esc_attr($values[$key] ?? '') . '"' . ($type === 'number' ? ' min="1" max="9999"' : '') . '></label> ';
+    }
+}
+function retry_message(int $id, string $decision, string $provider): void {
+    global $wpdb;
+    atomic(function () use ($wpdb, $id, $decision, $provider) {
+        $t = table('mail');
+        $row = $wpdb->get_row($wpdb->prepare("SELECT * FROM $t WHERE id=%d FOR UPDATE", $id), ARRAY_A);
+        if (!$row || booking($row['ref'])['environment'] !== mode()) {
+            throw new \InvalidArgumentException('Unknown email.');
+        }
+        if ($row['state'] === 'uncertain' && $decision === 'accepted' && preg_match('/^[a-zA-Z0-9-]{1,100}$/D', $provider)) {
+            $changes = ['state' => 'sent', 'last_error' => '', 'provider_id' => $provider];
+        } elseif (in_array($row['state'], ['failed', 'bounced'], true) || ($row['state'] === 'uncertain' && $decision === 'unsent')) {
+            $payload = json_decode($row['payload'], true, 512, JSON_THROW_ON_ERROR);
+            foreach ($payload['tags'] as &$tag) {
+                if ($tag['name'] === 'generation') {
+                    $tag['value'] = (string) ($row['generation'] + 1);
+                }
+            }
+            unset($tag);
+            $changes = ['state' => 'queued', 'payload' => wp_json_encode($payload, JSON_THROW_ON_ERROR), 'generation' => $row['generation'] + 1, 'first_try' => null,
+                'next_try' => gmdate('Y-m-d H:i:s'), 'provider_id' => null, 'last_error' => ''];
+        } else {
+            throw new \InvalidArgumentException('Verify the email provider record before retrying.');
+        }
+        checked($wpdb->update($t, $changes, ['id' => $id]));
+    });
+}
+add_action('admin_post_paesanos_action', static function () {
+    global $wpdb;
+    if (!current_user_can(CAP)) {
+        wp_die('Reservation staff access required.', '', ['response' => 403]);
+    }
+    $input = wp_unslash($_POST);
+    $action = sanitize_key($input['operation'] ?? '');
+    $id = sanitize_text_field($input['target'] ?? '');
+    check_admin_referer('paesanos/' . $action . '/' . $id);
+    try {
+        switch ($action) {
+            case 'create':
+                create_request($id, trim($input['recipient'] ?? ''), $input, get_current_user_id());
+                break;
+            case 'release':
+                release_booking($id, $input, get_current_user_id());
+                break;
+            case 'retry':
+                retry_message((int) $id, $input['decision'] ?? '', trim($input['provider_id'] ?? ''));
+                break;
+            case 'ack':
+                checked($wpdb->update(table('sessions'), ['reviewed_by' => get_current_user_id()], ['session_id' => $id, 'environment' => mode()]));
+                break;
+            default:
+                throw new \InvalidArgumentException('Unknown staff action.');
+        }
+    } catch (\Throwable $e) {
+        wp_die(esc_html($e->getMessage()), 'Reservation payments', ['back_link' => true]);
+    }
+    wp_safe_redirect(page_url(['saved' => 1]));
+    exit;
+});
+function display_mail(?array $job, string $default): void {
+    if (!$job) {
+        echo esc_html($default);
+        return;
+    }
+    $labels = ['closed' => 'Closed', 'preview' => 'Email preview', 'sent' => 'Sent', 'delivered' => 'Delivered', 'failed' => 'Failed',
+        'queued' => 'Queued', 'sending' => 'Sending', 'bounced' => 'Delivery failed', 'uncertain' => 'Check provider'];
+    echo esc_html($labels[$job['state']] ?? $job['state']);
+    if ($job['last_error']) {
+        echo '<p>' . esc_html($job['last_error']) . '</p>';
+    }
+    if ($job['state'] === 'preview') {
+        $payload = json_decode($job['payload'], true);
+        echo '<details><summary>Read email</summary><p><strong>' . esc_html($payload['subject']) . '</strong></p>
+            <iframe sandbox="" loading="lazy" title="Guest email preview" style="width:100%;height:30rem;border:0" srcdoc="' .
+            esc_attr($payload['html']) . '"></iframe><p>Reply-To: ' . esc_html($payload['reply_to']) . '</p></details>';
+    }
+    if ($job['state'] === 'uncertain') {
+        begin_action('retry', $job['id']);
+        echo '<label>Provider record <select name="decision" required><option value="">Select verified outcome</option>
+            <option value="accepted">Provider accepted it</option><option value="unsent">Provider verified it was never accepted</option></select></label>
+            <label>Message ID if accepted <input name="provider_id"></label> <button class="button">Record outcome</button></form>';
+    } elseif (in_array($job['state'], ['failed', 'bounced'], true)) {
+        begin_action('retry', $job['id']);
+        echo '<button class="button">Retry email</button></form>';
+    }
+}
+function screen(): void {
+    global $wpdb;
+    if (!current_user_can(CAP)) {
+        wp_die('Reservation staff access required.', '', ['response' => 403]);
+    }
+    $env = mode();
+    $attention = !empty($_GET['attention']);
+    $page = max(1, absint($_GET['paged'] ?? 1));
+    $book = table('bookings');
+    $mail = table('mail');
+    $sessions = table('sessions');
+    $where = $wpdb->prepare('b.environment=%s', $env);
+    if ($attention) {
+        $where .= " AND (b.review<>'' OR EXISTS (SELECT 1 FROM $mail m WHERE m.ref=b.ref AND m.state IN ('failed','bounced','uncertain'))
+            OR EXISTS (SELECT 1 FROM $sessions s WHERE s.ref=b.ref AND s.issue<>'' AND s.reviewed_by IS NULL))";
+    }
+    $rows = $wpdb->get_results($wpdb->prepare("SELECT b.* FROM $book b WHERE $where ORDER BY b.created_at DESC,b.ref LIMIT 21 OFFSET %d", ($page - 1) * 20), ARRAY_A);
+    echo '<div class="wrap"><h1>Reservation payments</h1>';
+    if (isset($_GET['saved'])) {
+        echo '<div class="notice notice-success"><p>Saved.</p></div>';
+    }
+    if ($env !== 'live' || !sending_enabled()) {
+        echo '<div class="notice notice-info"><p>' . esc_html(($env === 'preview' || !sending_enabled())
+            ? 'Email preview is on. Messages are saved here for staff to read.' : 'Stripe test mode. Email is limited to the configured test recipients.') . '</p></div>';
+    }
+    echo '<p>Check the reservation book and record the agreed seating before sending a payment request.</p>';
+    begin_action('create', bin2hex(random_bytes(16)));
+    echo '<label><strong>Customer email</strong> <input type="email" name="recipient" maxlength="254" required></label>
+        <details style="margin:12px 0"><summary>Add reservation details (optional)</summary><p>';
+    details_inputs();
+    echo '</p></details><button class="button button-primary">Send payment link</button></form><hr><h2>Requests</h2>
+        <p><a href="' . esc_url(page_url()) . '">All requests</a> | <a href="' . esc_url(page_url(['attention' => 1])) . '">Needs attention</a></p>
+        <table class="widefat striped"><thead><tr><th>Booking</th><th>Payment</th><th>Payment request email</th><th>Confirmation email</th></tr></thead><tbody>';
+    if (!$rows) {
+        echo '<tr><td colspan="4">No matching requests.</td></tr>';
+    }
+    foreach (array_slice($rows, 0, 20) as $row) {
+        $ref = $row['ref'];
+        $jobs = $wpdb->get_results($wpdb->prepare("SELECT * FROM $mail WHERE ref=%s", $ref), ARRAY_A);
+        $jobs = array_column($jobs, null, 'kind');
+        $payment = ['awaiting' => 'Awaiting payment', 'processing' => 'Processing', 'paid' => 'Paid'][$row['payment']];
+        echo '<tr><td><strong>' . esc_html($row['recipient']) . '</strong><br>Ref ' . esc_html(substr($ref, 0, 12)) . '<br>' .
+            esc_html(implode(' · ', array_filter([$row['book_date'], $row['book_time'], $row['party_size'] ? 'Party of ' . $row['party_size'] : '']))) .
+            '<br><small>Created ' . esc_html(get_date_from_gmt($row['created_at'], 'M j, Y g:i a')) . '</small></td><td>' . esc_html($payment);
+        if ($row['review']) {
+            echo '<p><strong>Needs attention</strong><br>' . esc_html($row['review']) . '</p><p>Stripe session: ' . esc_html($row['paid_session']) . '</p>';
+            $raw = $wpdb->get_var($wpdb->prepare("SELECT fields FROM $sessions WHERE session_id=%s", $row['paid_session']));
+            foreach (json_decode($raw ?: '{}', true) as $key => $value) {
+                echo '<div>Checkout ' . esc_html(DETAIL_NAMES[$key] ?? $key) . ': ' . esc_html($value) . '</div>';
+            }
+            begin_action('release', $ref);
+            echo '<p>Verify the correct details in the reservation book.</p>';
+            details_inputs($row);
+            echo ' <button class="button">Confirm reviewed details</button></form>';
+        }
+        echo '</td><td>';
+        display_mail($jobs['request'] ?? null, 'Pending');
+        echo '</td><td>';
+        display_mail($jobs['confirmation'] ?? null, $row['review'] ? 'Held for review' : 'Pending payment');
+        echo '</td></tr>';
+    }
+    echo '</tbody></table><p>';
+    foreach (['Previous' => $page - 1, 'Next' => count($rows) > 20 ? $page + 1 : 0] as $label => $n) {
+        if ($n > 0) {
+            echo '<a class="button" href="' . esc_url(page_url(['paged' => $n, 'attention' => (int) $attention])) . '">' . esc_html($label) . '</a> ';
+        }
+    }
+    echo '</p>';
+    $issues = $wpdb->get_results($wpdb->prepare("SELECT session_id,ref,issue FROM $sessions WHERE environment=%s AND issue<>'' AND reviewed_by IS NULL ORDER BY updated_at LIMIT 25", $env), ARRAY_A);
+    if ($issues) {
+        echo '<h2>Payments needing attention</h2><ul>';
+        foreach ($issues as $issue) {
+            echo '<li>' . esc_html($issue['issue']) . ' · ' . esc_html($issue['session_id']) . ' · ' . esc_html(substr($issue['ref'], 0, 12));
+            begin_action('ack', $issue['session_id']);
+            echo '<button class="button">Mark reviewed</button></form></li>';
+        }
+        echo '</ul>';
+    }
+    echo '</div>';
+}

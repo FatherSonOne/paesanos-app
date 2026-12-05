@@ -327,3 +327,12 @@ ob_start();
 screen();
 $screen = ob_get_clean();
 expect(str_contains($screen, 'Send $1 test to Frankie') && str_contains($screen, '$1 TEST'), 'Staff screen offers the $1 test and marks test bookings');
+$bad = false;
+try {
+    save_trial_link('https://evil.example/x', 'plink_x');
+} catch (\InvalidArgumentException $e) {
+    $bad = true;
+}
+save_trial_link(' https://buy.stripe.com/abc123 ', 'plink_ABC1');
+expect($bad && get_option('paesanos_trial_link') === 'https://buy.stripe.com/abc123' && get_option('paesanos_trial_link_id') === 'plink_ABC1',
+    'Staff can save only a Stripe $1 test link and ID');

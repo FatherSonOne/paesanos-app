@@ -97,6 +97,9 @@ add_action('admin_post_paesanos_action', static function () {
             case 'frankie_test':
                 send_frankie_test($id);
                 break;
+            case 'trial_settings':
+                save_trial_link((string) ($input['trial_link'] ?? ''), (string) ($input['trial_link_id'] ?? ''));
+                break;
             case 'trial':
                 create_request($id, REPLY_TO, [], get_current_user_id(), true);
                 break;
@@ -187,6 +190,13 @@ function screen(): void {
         echo '<button class="button" ' . disabled(!$ready, true, false) . '>Send test email to Frankie</button>
             <p>' . ($ready ? 'Sends a real email only to ' . esc_html(REPLY_TO) . ', with no checkout link.' :
             'The local Resend key is missing or unreadable.') . '</p></form><hr>';
+    }
+    if (mode() !== 'preview' && !defined('PAESANOS_TRIAL_LINK')) {
+        begin_action('trial_settings', 'link');
+        echo '<details' . (trial_ready() ? '' : ' open') . '><summary>$1 test link</summary><p>
+            <label>Payment Link URL <input type="url" name="trial_link" size="50" value="' . esc_attr(trial_cfg('TRIAL_LINK')) . '"></label>
+            <label>Payment Link ID <input name="trial_link_id" size="36" value="' . esc_attr(trial_cfg('TRIAL_LINK_ID')) . '"></label>
+            <button class="button">Save $1 test link</button></p></details></form>';
     }
     if (trial_ready()) {
         begin_action('trial', bin2hex(random_bytes(16)));

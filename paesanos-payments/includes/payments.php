@@ -39,7 +39,7 @@ function stripe_hook(\WP_REST_Request $req) {
     }
 }
 function accepted_links(): array {
-    return array_values(array_filter([cfg('LINK_ID'), trial_ready() ? cfg('TRIAL_LINK_ID') : '']));
+    return array_values(array_filter([cfg('LINK_ID'), trial_ready() ? trial_cfg('TRIAL_LINK_ID') : '']));
 }
 function apply_session(string $event_id, string $type, array $s): void {
     global $wpdb;

@@ -15,6 +15,42 @@ function begin_action(string $action, string $id): void {
     }
     wp_nonce_field('paesanos/' . $action . '/' . $id);
 }
+function local_test_allowed(): bool {
+    return wp_get_environment_type() === 'local' && mode() === 'preview' && cfg('SEND_EMAIL') === true;
+}
+function frankie_test_key(): string {
+    $key = trim((string) @file_get_contents('/run/paesanos/resend-key.txt'));
+    return preg_match('/^re_[!-~]+$/D', $key) ? $key : '';
+}
+function send_frankie_test(string $id): void {
+    global $wpdb;
+    if (!local_test_allowed() || !preg_match('/^[a-f0-9]{32}$/D', $id) || !($key = frankie_test_key())) {
+        throw new \RuntimeException('Local test email is unavailable. Nothing was sent.');
+    }
+    // Claim the nonce-bound token before making the request, even if the response is lost.
+    $claim = 'paesanos_staff_test_' . $id;
+    if (1 !== $wpdb->query($wpdb->prepare(
+        "INSERT IGNORE INTO $wpdb->options (option_name,option_value,autoload) VALUES (%s,'pending','no')", $claim
+    ))) {
+        throw new \RuntimeException('This submission was already used or could not be recorded. No new email was sent.');
+    }
+    $response = wp_remote_post('https://api.resend.com/emails', [
+        'timeout' => 20, 'redirection' => 0,
+        'headers' => ['Authorization' => 'Bearer ' . $key, 'Content-Type' => 'application/json',
+            'Idempotency-Key' => 'paesanos/staff-test/' . $id],
+        'body' => wp_json_encode(['from' => SENDER, 'to' => [REPLY_TO], 'reply_to' => REPLY_TO,
+            'subject' => 'Paesano’s Italian staff email test',
+            'text' => "Hi Frankie,\n\nThis is a staff email test from Paesano’s Italian. No reservation was created and no payment is due."]),
+    ]);
+    $status = (int) wp_remote_retrieve_response_code($response);
+    $body = json_decode(wp_remote_retrieve_body($response), true);
+    if ($status < 200 || $status >= 300 || !wp_is_uuid($body['id'] ?? '')) {
+        throw new \RuntimeException('Resend acceptance was not confirmed. Check Resend before sending again.');
+    }
+    update_option($claim, $body['id'], false);
+    wp_safe_redirect(page_url(['staff_test' => $id]), 303);
+    exit;
+}
 function details_inputs(array $values = []): void {
     foreach (['book_date' => 'date', 'book_time' => 'time', 'party_size' => 'number'] as $key => $type) {
         echo '<label>' . esc_html(DETAIL_NAMES[$key]) . ' <input type="' . esc_attr($type) . '" name="' . esc_attr($key) .
@@ -58,6 +94,9 @@ add_action('admin_post_paesanos_action', static function () {
     check_admin_referer('paesanos/' . $action . '/' . $id);
     try {
         switch ($action) {
+            case 'frankie_test':
+                send_frankie_test($id);
+                break;
             case 'create':
                 create_request($id, trim($input['recipient'] ?? ''), $input, get_current_user_id());
                 break;
@@ -130,6 +169,17 @@ function screen(): void {
     if ($env !== 'live' || !sending_enabled()) {
         echo '<div class="notice notice-info"><p>' . esc_html(($env === 'preview' || !sending_enabled())
             ? 'Email preview is on. Messages are saved here for staff to read.' : 'Stripe test mode. Email is limited to the configured test recipients.') . '</p></div>';
+    }
+    if (local_test_allowed()) {
+        $token = sanitize_key($_GET['staff_test'] ?? '');
+        if (preg_match('/^[a-f0-9]{32}$/D', $token) && wp_is_uuid(get_option('paesanos_staff_test_' . $token, ''))) {
+            echo '<div class="notice notice-success"><p>Resend accepted the staff test email. Inbox arrival is unconfirmed.</p></div>';
+        }
+        begin_action('frankie_test', bin2hex(random_bytes(16)));
+        $ready = frankie_test_key() !== '';
+        echo '<button class="button" ' . disabled(!$ready, true, false) . '>Send test email to Frankie</button>
+            <p>' . ($ready ? 'Sends a real email only to ' . esc_html(REPLY_TO) . ', with no checkout link.' :
+            'The local Resend key is missing or unreadable.') . '</p></form><hr>';
     }
     echo '<p>Check the reservation book and record the agreed seating before sending a payment request.</p>';
     begin_action('create', bin2hex(random_bytes(16)));

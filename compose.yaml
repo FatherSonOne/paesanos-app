@@ -26,6 +26,8 @@ services:
       WORDPRESS_DB_NAME: wordpress
       WORDPRESS_CONFIG_EXTRA: |
         define('WP_ENVIRONMENT_TYPE', 'local');
+        if (!defined('PAESANOS_MODE')) define('PAESANOS_MODE', 'preview');
+        if (!defined('PAESANOS_SEND_EMAIL')) define('PAESANOS_SEND_EMAIL', PAESANOS_MODE === 'preview');
     volumes:
       - site:/var/www/html
       - ./paesanos-payments:/var/www/html/wp-content/plugins/paesanos-payments:ro

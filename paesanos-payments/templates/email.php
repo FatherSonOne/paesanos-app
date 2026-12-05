@@ -3,7 +3,7 @@
 <tbody>
 <tr>
 <td align="center" style="padding:24px 12px">
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:600px;max-width:600px;background:rgb(250,250,250);border:1px solid rgb(217,217,217)">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%;max-width:600px;table-layout:fixed;background:rgb(250,250,250);border:1px solid rgb(217,217,217)">
 <tbody>
 <tr>
 <td align="center" bgcolor="#181818" style="padding:26px 20px;background:rgb(24,24,24);color:rgb(250,250,250);font-family:Exo,Arial,Helvetica,sans-serif;font-size:24px;line-height:30px;font-weight:700">

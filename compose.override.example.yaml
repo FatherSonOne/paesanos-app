@@ -1,0 +1,9 @@
+services:
+  wordpress:
+    volumes:
+      - type: bind
+        source: ${LOCALAPPDATA}/Paesanos/secrets
+        target: /run/paesanos
+        read_only: true
+        bind:
+          create_host_path: false

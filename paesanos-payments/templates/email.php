@@ -30,7 +30,7 @@
 <tbody>
 <tr>
 <td align="center" bgcolor="#fafafa" style="background-image:initial;background-position:initial;background-size:initial;background-repeat:initial;background-origin:initial;background-clip:initial;border:2px solid rgb(24,24,24);border-radius:30px">
-<a href="<?= esc_url($url) ?>" style="display:inline-block;padding:12px 20px;color:rgb(24,24,24);background-image:initial;background-position:initial;background-size:initial;background-repeat:initial;background-origin:initial;background-clip:initial;border-radius:30px;font-family:Montserrat,Arial,Helvetica,sans-serif;font-weight:700;font-size:14px;line-height:20px;letter-spacing:0.5px;text-transform:uppercase;text-decoration:none">Pay $50 Booking Fee</a>
+<a href="<?= esc_url($url) ?>" style="display:inline-block;padding:12px 20px;color:rgb(24,24,24);background-image:initial;background-position:initial;background-size:initial;background-repeat:initial;background-origin:initial;background-clip:initial;border-radius:30px;font-family:Montserrat,Arial,Helvetica,sans-serif;font-weight:700;font-size:14px;line-height:20px;letter-spacing:0.5px;text-transform:uppercase;text-decoration:none"><?= esc_html($button) ?></a>
 </td>
 </tr>
 </tbody>

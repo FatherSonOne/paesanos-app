@@ -15,7 +15,7 @@ function stripe_hook(\WP_REST_Request $req) {
         $live = mode() === 'live';
         if (!in_array($event->type, $types, true) || $event->livemode !== $live ||
             (isset($event->account) && $event->account !== cfg('ACCOUNT_ID')) ||
-            $event->data->object->payment_link !== cfg('LINK_ID')) {
+            !in_array($event->data->object->payment_link, accepted_links(), true)) {
             return rest_ensure_response(['received' => true]);
         }
         global $wpdb;
@@ -28,7 +28,7 @@ function stripe_hook(\WP_REST_Request $req) {
             throw new \RuntimeException('Account configuration mismatch.');
         }
         $session = $api->checkout->sessions->retrieve($event->data->object->id)->toArray();
-        if ($session['livemode'] === $live && $session['payment_link'] === cfg('LINK_ID')) {
+        if ($session['livemode'] === $live && in_array($session['payment_link'], accepted_links(), true)) {
             apply_session($event->id, $event->type, $session);
         }
         return rest_ensure_response(['received' => true]);
@@ -37,6 +37,9 @@ function stripe_hook(\WP_REST_Request $req) {
     } catch (\Throwable $e) {
         return new \WP_Error('unavailable', 'Payment processing must be retried.', ['status' => 503]);
     }
+}
+function accepted_links(): array {
+    return array_values(array_filter([cfg('LINK_ID'), trial_ready() ? cfg('TRIAL_LINK_ID') : '']));
 }
 function apply_session(string $event_id, string $type, array $s): void {
     global $wpdb;
@@ -56,8 +59,9 @@ function apply_session(string $event_id, string $type, array $s): void {
         }
         if (!$valid) {
             $issue = 'Missing or unknown booking reference';
-        } elseif ($s['mode'] !== 'payment' || $s['currency'] !== 'usd' || $s['amount_total'] !== 5000) {
-            $issue = 'Unexpected checkout mode, currency or amount';
+        } elseif ($s['mode'] !== 'payment' || $s['currency'] !== 'usd' || $s['amount_total'] !== fee_cents($row) ||
+            $s['payment_link'] !== link_id_for($row)) {
+            $issue = 'Unexpected checkout link, mode, currency or amount';
         } elseif ($s['payment_status'] === 'paid' && $s['status'] === 'complete') {
             if ($row['paid_session'] && $row['paid_session'] !== $s['id']) {
                 $issue = 'Second payment for this booking. Review in Stripe.';

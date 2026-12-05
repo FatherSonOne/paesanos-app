@@ -13,7 +13,7 @@ const REPLY_TO = 'frankie@paesanositalian.com';
 const SENDER = 'Paesano’s Italian <reservations@paesanositalian.com>';
 const LIVE_LINK = 'https://buy.stripe.com/dRm6oJ8V1618cyn11s7N600';
 const JOB_HOOK = 'paesanos_reservation_mail';
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 foreach (['store', 'bookings', 'payments', 'noshow', 'mail', 'admin'] as $module) {
     require_once __DIR__ . '/includes/' . $module . '.php';
@@ -59,6 +59,35 @@ function link_base(): string {
         throw new \RuntimeException('Configure the test Payment Link.');
     }
     return $link;
+}
+// A $1 test booking uses its own live Payment Link and is sent only to Frankie.
+function trial_ready(): bool {
+    return mode() !== 'preview' && str_starts_with(cfg('TRIAL_LINK_ID'), 'plink_') &&
+        (bool) preg_match('~^https://buy\.stripe\.com/[a-zA-Z0-9_]+$~D', cfg('TRIAL_LINK'));
+}
+function is_trial(array $booking): bool {
+    return !empty($booking['trial']);
+}
+function fee_cents(array $booking): int {
+    return is_trial($booking) ? 100 : 5000;
+}
+function no_show_cents(array $booking): int {
+    return is_trial($booking) ? 100 : 2000;
+}
+function dollars(int $cents): string {
+    return '$' . ($cents % 100 ? number_format($cents / 100, 2) : (string) intdiv($cents, 100));
+}
+function link_id_for(array $booking): string {
+    return is_trial($booking) ? cfg('TRIAL_LINK_ID') : cfg('LINK_ID');
+}
+function link_for(array $booking): string {
+    if (is_trial($booking)) {
+        if (!trial_ready()) {
+            throw new \RuntimeException('Configure the $1 test Payment Link.');
+        }
+        return cfg('TRIAL_LINK');
+    }
+    return link_base();
 }
 function sdk(): void {
     $path = __DIR__ . '/vendor/autoload.php';

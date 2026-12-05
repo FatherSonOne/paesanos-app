@@ -2,8 +2,6 @@
 namespace Paesanos\Reservations;
 defined('ABSPATH') || exit;
 
-const NO_SHOW_CENTS = 2000;
-
 function no_show_charge(string $ref): ?array {
     global $wpdb;
     $row = $wpdb->get_row($wpdb->prepare('SELECT * FROM ' . table('charges') . ' WHERE ref=%s', $ref), ARRAY_A);
@@ -15,7 +13,7 @@ function no_show_charge(string $ref): ?array {
 function max_no_show_guests(array $booking): int {
     return $booking['party_size'] !== '' ? (int) $booking['party_size'] : 99;
 }
-// Charges $20 per missing guest to the card saved at checkout. One charge per booking.
+// Charges the no-show amount per missing guest to the card saved at checkout. One charge per booking.
 function charge_no_show(string $ref, int $guests, int $staff): array {
     global $wpdb;
     if (mode() === 'preview') {
@@ -37,7 +35,7 @@ function charge_no_show(string $ref, int $guests, int $staff): array {
     }
     $intent_id = $wpdb->get_var($wpdb->prepare('SELECT intent_id FROM ' . table('sessions') . ' WHERE session_id=%s', $booking['paid_session']));
     if (!$intent_id) {
-        throw new \RuntimeException('The $50 payment record is missing. Charge in Stripe instead. Nothing was charged.');
+        throw new \RuntimeException('The booking fee payment record is missing. Charge in Stripe instead. Nothing was charged.');
     }
     $api = new \Stripe\StripeClient(cfg('STRIPE_KEY'));
     if ($api->accounts->retrieve()->id !== cfg('ACCOUNT_ID')) {
@@ -47,7 +45,7 @@ function charge_no_show(string $ref, int $guests, int $staff): array {
     if ($deposit->status !== 'succeeded' || !$deposit->customer || !$deposit->payment_method || $deposit->setup_future_usage !== 'off_session') {
         throw new \RuntimeException('The guest’s card was not saved for later charges at checkout. Nothing was charged.');
     }
-    $amount = $guests * NO_SHOW_CENTS;
+    $amount = $guests * no_show_cents($booking);
     if (!$prior) {
         $claimed = checked($wpdb->query($wpdb->prepare(
             'INSERT IGNORE INTO ' . table('charges') . ' (ref,environment,guests,amount,status,created_by,created_at) VALUES (%s,%s,%d,%d,%s,%d,UTC_TIMESTAMP())',
@@ -89,7 +87,7 @@ function display_no_show(array $booking): void {
     $charge = no_show_charge($booking['ref']);
     if ($charge) {
         $labels = ['charged' => 'No-show charged', 'failed' => 'No-show charge failed', 'uncertain' => 'No-show charge unconfirmed'];
-        echo '<p><strong>' . esc_html($labels[$charge['status']] ?? $charge['status']) . '</strong><br>$' . esc_html(number_format($charge['amount'] / 100, 2)) .
+        echo '<p><strong>' . esc_html($labels[$charge['status']] ?? $charge['status']) . '</strong><br>' . esc_html(dollars((int) $charge['amount'])) .
             ' for ' . esc_html($charge['guests']) . ' missing ' . ($charge['guests'] == 1 ? 'guest' : 'guests');
         if ($charge['error']) {
             echo '<br>' . esc_html($charge['error']);
@@ -106,7 +104,7 @@ function display_no_show(array $booking): void {
     }
     begin_action('no_show', $booking['ref']);
     $max = max_no_show_guests($booking);
-    echo '<details><summary>Charge no-shows</summary><p>Check the reservation book first. Charges $20 for each missing guest to the card saved at checkout. Each booking can be charged once.</p>
+    echo '<details><summary>Charge no-shows</summary><p>Check the reservation book first. Charges ' . esc_html(dollars(no_show_cents($booking))) . ' for each missing guest to the card saved at checkout. Each booking can be charged once.</p>
         <label>Guests who didn’t show <input type="number" name="guests" min="1" max="' . esc_attr($max) . '" required></label>
-        <button class="button" onclick="return confirm(\'Charge $20 for each missing guest to the guest’s saved card?\')">Charge</button></details></form>';
+        <button class="button" onclick="return confirm(\'Charge ' . esc_js(dollars(no_show_cents($booking))) . ' for each missing guest to the guest’s saved card?\')">Charge</button></details></form>';
 }

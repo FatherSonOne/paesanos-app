@@ -102,6 +102,7 @@ The plugin reads these constants from the environment-specific WordPress configu
 | `PAESANOS_TEST_LINK` | Full test-mode Stripe Payment Link URL. |
 | `PAESANOS_ACCOUNT_ID`, `PAESANOS_LINK_ID` | The restaurant’s `acct_…` and the environment’s `plink_…`. |
 | `PAESANOS_STRIPE_KEY`, `PAESANOS_STRIPE_WEBHOOK_SECRET` | Environment-specific server key with account and Checkout Session read access and PaymentIntents write access for no-show charges, and endpoint signing secret. |
+| `PAESANOS_TRIAL_LINK`, `PAESANOS_TRIAL_LINK_ID` | Optional. A separate $1 Payment Link (full URL and `plink_…`) with the same checkout fields and card saving. When both are set, **Send $1 test to Frankie** emails a real $1 checkout to frankie@paesanositalian.com only. Test bookings are marked **$1 TEST**, accept only $1 on that link, and charge $1 per no-show guest. |
 | `PAESANOS_FIELD_MAP` | PHP array mapping verified checkout keys to `book_date`, `book_time`, `party_size`, or `ignore`. Unmapped populated fields hold confirmation for review. Use separate fields for direct mapping. Ambiguous free-text entries require review against the book. |
 | `PAESANOS_SEND_EMAIL` | Defaults to boolean false. With sending off, email is captured for preview. Captured messages stay previews if sending is later enabled. |
 | `PAESANOS_RESEND_KEY`, `PAESANOS_RESEND_WEBHOOK_SECRET` | Resend API key and signing secret for delivery events. Authenticate the sender domain before enabling outbound email. |

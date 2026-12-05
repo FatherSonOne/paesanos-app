@@ -97,6 +97,9 @@ add_action('admin_post_paesanos_action', static function () {
             case 'frankie_test':
                 send_frankie_test($id);
                 break;
+            case 'trial':
+                create_request($id, REPLY_TO, [], get_current_user_id(), true);
+                break;
             case 'create':
                 create_request($id, trim($input['recipient'] ?? ''), $input, get_current_user_id());
                 break;
@@ -185,6 +188,11 @@ function screen(): void {
             <p>' . ($ready ? 'Sends a real email only to ' . esc_html(REPLY_TO) . ', with no checkout link.' :
             'The local Resend key is missing or unreadable.') . '</p></form><hr>';
     }
+    if (trial_ready()) {
+        begin_action('trial', bin2hex(random_bytes(16)));
+        echo '<button class="button">Send $1 test to Frankie</button>
+            <p>Emails a real $1 checkout link to ' . esc_html(REPLY_TO) . ' only. No-show charges on a test booking are $1 per guest.</p></form><hr>';
+    }
     echo '<p>Check the reservation book and record the agreed seating before sending a payment request.</p>';
     begin_action('create', bin2hex(random_bytes(16)));
     echo '<label><strong>Customer email</strong> <input type="email" name="recipient" maxlength="254" required></label>
@@ -201,7 +209,7 @@ function screen(): void {
         $jobs = $wpdb->get_results($wpdb->prepare("SELECT * FROM $mail WHERE ref=%s", $ref), ARRAY_A);
         $jobs = array_column($jobs, null, 'kind');
         $payment = ['awaiting' => 'Awaiting payment', 'processing' => 'Processing', 'paid' => 'Paid'][$row['payment']];
-        echo '<tr><td><strong>' . esc_html($row['recipient']) . '</strong><br>Ref ' . esc_html(substr($ref, 0, 12)) . '<br>' .
+        echo '<tr><td>' . (is_trial($row) ? '<strong>$1 TEST</strong><br>' : '') . '<strong>' . esc_html($row['recipient']) . '</strong><br>Ref ' . esc_html(substr($ref, 0, 12)) . '<br>' .
             esc_html(implode(' · ', array_filter([$row['book_date'], $row['book_time'], $row['party_size'] ? 'Party of ' . $row['party_size'] : '']))) .
             '<br><small>Created ' . esc_html(get_date_from_gmt($row['created_at'], 'M j, Y g:i a')) . '</small></td><td>' . esc_html($payment);
         if ($row['review']) {

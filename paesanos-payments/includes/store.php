@@ -38,6 +38,7 @@ function activate(): void {
             party_size varchar(5) NOT NULL DEFAULT '',
             payment varchar(16) NOT NULL DEFAULT 'awaiting',
             paid_session varchar(255) DEFAULT NULL,
+            trial tinyint(1) NOT NULL DEFAULT 0,
             review varchar(255) NOT NULL DEFAULT '',
             resolved_by bigint unsigned DEFAULT NULL,
             resolved_at datetime DEFAULT NULL,

@@ -4,14 +4,20 @@ defined('ABSPATH') || exit;
 
 function email_payload(array $row, string $kind): array {
     $request = $kind === 'request';
+    $fee = dollars(fee_cents($row));
+    $per = dollars(no_show_cents($row));
+    $button = 'Pay ' . $fee . ' Booking Fee';
     $heading = $request ? 'Complete your reservation' : 'Your reservation is confirmed';
     $subject = $request ? 'Complete your reservation at Paesano’s Italian' : 'Your reservation at Paesano’s Italian is confirmed';
     $intro = $request
-        ? 'Thank you for arranging your reservation with us. Please pay the $50 booking fee using the secure button below. We’ll email you a confirmation once we’ve verified your payment.'
-        : 'We received your $50 booking fee. We look forward to welcoming you!';
-    $policy = 'Paesano’s keeps the $50 booking fee separately from your dinner bill. ' . ($request
-        ? 'At checkout, you’ll authorize Paesano’s to charge an additional $20 after the reservation for each guest in your confirmed party who does not show.'
-        : 'As authorized at checkout, after the reservation Paesano’s may charge an additional $20 for each guest in your confirmed party who does not show.');
+        ? 'Thank you for arranging your reservation with us. Please pay the ' . $fee . ' booking fee using the secure button below. We’ll email you a confirmation once we’ve verified your payment.'
+        : 'We received your ' . $fee . ' booking fee. We look forward to welcoming you!';
+    $policy = 'Paesano’s keeps the ' . $fee . ' booking fee separately from your dinner bill. ' . ($request
+        ? 'At checkout, you’ll authorize Paesano’s to charge an additional ' . $per . ' after the reservation for each guest in your confirmed party who does not show.'
+        : 'As authorized at checkout, after the reservation Paesano’s may charge an additional ' . $per . ' for each guest in your confirmed party who does not show.');
+    if (is_trial($row)) {
+        $subject = '[$1 TEST] ' . $subject;
+    }
     $parts = [];
     $zone = new \DateTimeZone('America/New_York');
     if ($row['book_date']) {
@@ -24,11 +30,11 @@ function email_payload(array $row, string $kind): array {
         $parts[] = 'Party of ' . $row['party_size'];
     }
     $details = implode(' · ', $parts);
-    $url = $request ? link_base() . '?client_reference_id=' . $row['ref'] : '';
+    $url = $request ? link_for($row) . '?client_reference_id=' . $row['ref'] : '';
     ob_start();
     include dirname(__DIR__) . '/templates/email.php';
     $html = ob_get_clean();
-    $text = implode("\n\n", array_filter([$heading, $intro, $details, $request ? 'Pay $50 Booking Fee: ' . $url : '',
+    $text = implode("\n\n", array_filter([$heading, $intro, $details, $request ? $button . ': ' . $url : '',
         $policy, 'If you have a question or need to change your headcount, please reply to this email.', 'Thank you, Paesano’s Italian']));
     return [
         'from' => SENDER, 'to' => [$row['recipient']], 'reply_to' => REPLY_TO,

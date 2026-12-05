@@ -17,6 +17,8 @@ define('PAESANOS_ACCOUNT_ID', 'acct_fixture');
 define('PAESANOS_LINK_ID', 'plink_fixture');
 define('PAESANOS_STRIPE_WEBHOOK_SECRET', 'whsec_localfixture');
 define('PAESANOS_TEST_LINK', 'https://buy.stripe.com/test_fixture');
+define('PAESANOS_TRIAL_LINK', 'https://buy.stripe.com/trial_fixture');
+define('PAESANOS_TRIAL_LINK_ID', 'plink_trial');
 define('PAESANOS_SEND_EMAIL', true);
 define('PAESANOS_TEST_RECIPIENTS', ['guest@example.test']);
 define('PAESANOS_RESEND_KEY', 'test_outbound_disabled');
@@ -224,6 +226,7 @@ $session = sample($parallel, 'cs_concurrent');
 $worker = <<<'PHP'
 define('DISABLE_WP_CRON', true);
 define('PAESANOS_MODE', 'test');
+define('PAESANOS_LINK_ID', 'plink_fixture');
 $_SERVER['HTTP_HOST'] = 'localhost:8090';
 require '/var/www/html/wp-load.php';
 Paesanos\Reservations\apply_session($argv[1], 'checkout.session.completed', json_decode($argv[2], true));
@@ -288,3 +291,39 @@ ob_start();
 screen();
 $screen = ob_get_clean();
 expect(str_contains($screen, 'No-show charged') && str_contains($screen, 'Charge no-shows'), 'Staff screen shows charge results and the charge form');
+
+$trial = bin2hex(random_bytes(16));
+$blocked = false;
+try {
+    create_request(bin2hex(random_bytes(16)), $email, [], 1, true);
+} catch (\InvalidArgumentException $e) {
+    $blocked = true;
+}
+expect($blocked, 'A $1 test can only be sent to Frankie');
+create_request($trial, REPLY_TO, ['party_size' => '3'], 1, true);
+$req = json_decode(job($trial, 'request')['payload'], true);
+expect($req['to'] === [REPLY_TO] && str_starts_with($req['subject'], '[$1 TEST]') &&
+    str_contains($req['html'], PAESANOS_TRIAL_LINK . '?client_reference_id=' . $trial) && str_contains($req['html'], 'Pay $1 Booking Fee') &&
+    str_contains($req['text'], 'additional $1 after') && !str_contains($req['html'] . $req['text'], '$50') && !str_contains($req['html'], PAESANOS_TEST_LINK),
+    '$1 test request uses the $1 link and $1 copy');
+$wrong = sample($trial, 'cs_trial_wrong');
+expect(notify_stripe($wrong) === 200 && booking($trial)['payment'] === 'awaiting', 'A $50 payment on the main link does not pay a $1 test booking');
+$ok = sample($trial, 'cs_trial_ok');
+$ok['payment_link'] = PAESANOS_TRIAL_LINK_ID;
+$ok['amount_total'] = 100;
+expect(notify_stripe($ok) === 200 && booking($trial)['payment'] === 'paid' && job($trial, 'confirmation') &&
+    str_contains(json_decode(job($trial, 'confirmation')['payload'], true)['text'], 'received your $1 booking fee'), '$1 payment on the $1 link confirms the test booking');
+$real = bin2hex(random_bytes(16));
+create_request($real, $email, [], 1);
+$cheap = sample($real, 'cs_cheap');
+$cheap['payment_link'] = PAESANOS_TRIAL_LINK_ID;
+$cheap['amount_total'] = 100;
+expect(notify_stripe($cheap) === 200 && booking($real)['payment'] === 'awaiting', 'A $1 payment cannot pay a real booking');
+$before = count($stripe->charges);
+$tc = charge_no_show($trial, 2, 1);
+expect($tc['status'] === 'charged' && (int) $tc['amount'] === 200 && (int) end($stripe->charges)['params']['amount'] === 200 && count($stripe->charges) === $before + 1,
+    'No-show charge on a $1 test booking is $1 per guest');
+ob_start();
+screen();
+$screen = ob_get_clean();
+expect(str_contains($screen, 'Send $1 test to Frankie') && str_contains($screen, '$1 TEST'), 'Staff screen offers the $1 test and marks test bookings');

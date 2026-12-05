@@ -33,20 +33,23 @@ function staff_details(array $input): array {
     }
     return $result;
 }
-function create_request(string $ref, string $email, array $details, int $staff): void {
+function create_request(string $ref, string $email, array $details, int $staff, bool $trial = false): void {
     global $wpdb;
     if (!preg_match('/^[a-f0-9]{32}$/D', $ref) || !is_email($email) || strlen($email) > 254) {
         throw new \InvalidArgumentException('Enter a valid guest email address.');
     }
     require_payment_configuration();
+    if ($trial && (!trial_ready() || $email !== REPLY_TO)) {
+        throw new \InvalidArgumentException('The $1 test is not configured. Nothing was sent.');
+    }
     $details = staff_details($details);
-    atomic(function () use ($wpdb, $ref, $email, $details, $staff) {
+    atomic(function () use ($wpdb, $ref, $email, $details, $staff, $trial) {
         $sql = 'INSERT INTO ' . table('bookings') .
-            ' (ref,environment,recipient,created_by,created_at,book_date,book_time,party_size)
-              VALUES (%s,%s,%s,%d,UTC_TIMESTAMP(),%s,%s,%s) ON DUPLICATE KEY UPDATE ref=ref';
-        checked($wpdb->query($wpdb->prepare($sql, $ref, mode(), $email, $staff, ...array_values($details))));
+            ' (ref,environment,recipient,created_by,created_at,book_date,book_time,party_size,trial)
+              VALUES (%s,%s,%s,%d,UTC_TIMESTAMP(),%s,%s,%s,%d) ON DUPLICATE KEY UPDATE ref=ref';
+        checked($wpdb->query($wpdb->prepare($sql, $ref, mode(), $email, $staff, ...[...array_values($details), (int) $trial])));
         $row = booking($ref, true);
-        if ($row['recipient'] !== $email || (int) $row['created_by'] !== $staff || $row['environment'] !== mode()) {
+        if ($row['recipient'] !== $email || (int) $row['created_by'] !== $staff || $row['environment'] !== mode() || (bool) $row['trial'] !== $trial) {
             throw new \RuntimeException('Request reference already used.');
         }
         if ($row['payment'] === 'awaiting') {

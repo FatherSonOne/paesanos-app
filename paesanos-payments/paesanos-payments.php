@@ -61,9 +61,22 @@ function link_base(): string {
     return $link;
 }
 // A $1 test booking uses its own live Payment Link and is sent only to Frankie.
+// The link can come from wp-config or from the staff screen. Neither value is secret.
+function trial_cfg(string $key): string {
+    return (string) (defined('PAESANOS_' . $key) ? cfg($key) : get_option('paesanos_' . strtolower($key), ''));
+}
+function save_trial_link(string $url, string $id): void {
+    $url = trim($url);
+    $id = trim($id);
+    if (!preg_match('~^https://buy\.stripe\.com/[a-zA-Z0-9_]+$~D', $url) || !preg_match('/^plink_[a-zA-Z0-9]+$/D', $id)) {
+        throw new \InvalidArgumentException('Enter the full https://buy.stripe.com/... link and its plink_ ID.');
+    }
+    update_option('paesanos_trial_link', $url, false);
+    update_option('paesanos_trial_link_id', $id, false);
+}
 function trial_ready(): bool {
-    return mode() !== 'preview' && str_starts_with(cfg('TRIAL_LINK_ID'), 'plink_') &&
-        (bool) preg_match('~^https://buy\.stripe\.com/[a-zA-Z0-9_]+$~D', cfg('TRIAL_LINK'));
+    return mode() !== 'preview' && str_starts_with(trial_cfg('TRIAL_LINK_ID'), 'plink_') &&
+        (bool) preg_match('~^https://buy\.stripe\.com/[a-zA-Z0-9_]+$~D', trial_cfg('TRIAL_LINK'));
 }
 function is_trial(array $booking): bool {
     return !empty($booking['trial']);
@@ -78,14 +91,14 @@ function dollars(int $cents): string {
     return '$' . ($cents % 100 ? number_format($cents / 100, 2) : (string) intdiv($cents, 100));
 }
 function link_id_for(array $booking): string {
-    return is_trial($booking) ? cfg('TRIAL_LINK_ID') : cfg('LINK_ID');
+    return is_trial($booking) ? trial_cfg('TRIAL_LINK_ID') : cfg('LINK_ID');
 }
 function link_for(array $booking): string {
     if (is_trial($booking)) {
         if (!trial_ready()) {
             throw new \RuntimeException('Configure the $1 test Payment Link.');
         }
-        return cfg('TRIAL_LINK');
+        return trial_cfg('TRIAL_LINK');
     }
     return link_base();
 }

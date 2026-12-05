@@ -74,6 +74,9 @@ function charge_no_show(string $ref, int $guests, int $staff): array {
         $result = ['status' => 'failed', 'error' => 'Card declined: ' . $e->getMessage(), 'intent_id' => (string) ($e->getError()->payment_intent->id ?? '')];
     } catch (\Stripe\Exception\InvalidRequestException $e) {
         $result = ['status' => 'failed', 'error' => 'Stripe refused the charge: ' . $e->getMessage(), 'intent_id' => ''];
+    } catch (\Stripe\Exception\PermissionException | \Stripe\Exception\AuthenticationException $e) {
+        // Stripe rejects these before processing, so nothing was charged.
+        $result = ['status' => 'failed', 'error' => 'The site’s Stripe key isn’t allowed to create charges. Nothing was charged. Give the key PaymentIntents write access.', 'intent_id' => ''];
     } catch (\Stripe\Exception\ApiErrorException $e) {
         // Connection, rate-limit and server errors leave the outcome unknown.
     }

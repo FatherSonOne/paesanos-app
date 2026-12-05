@@ -79,6 +79,9 @@ class LocalStripe implements \Stripe\HttpClient\ClientInterface {
             if ($this->outcome === 'offline') {
                 throw new \Stripe\Exception\ApiConnectionException('Simulated network failure.');
             }
+            if ($this->outcome === 'forbidden') {
+                return [json_encode(['error' => ['type' => 'invalid_request_error', 'message' => 'The provided key does not have the required permissions.']]), 403, []];
+            }
             if ($this->outcome === 'declined') {
                 $status = 402;
                 $body = ['error' => ['type' => 'card_error', 'code' => 'card_declined', 'message' => 'Your card was declined.',
@@ -336,3 +339,19 @@ try {
 save_trial_link(' https://buy.stripe.com/abc123 ', 'plink_ABC1');
 expect($bad && get_option('paesanos_trial_link') === 'https://buy.stripe.com/abc123' && get_option('paesanos_trial_link_id') === 'plink_ABC1',
     'Staff can save only a Stripe $1 test link and ID');
+$t = bin2hex(random_bytes(16));
+create_request($t, $email, [], 1);
+$s = sample($t, 'cs_bare_time');
+$s['custom_fields'] = [['key' => 'time', 'type' => 'text', 'text' => ['value' => '4:30']]];
+notify_stripe($s);
+$t2 = bin2hex(random_bytes(16));
+create_request($t2, $email, [], 1);
+$s2 = sample($t2, 'cs_pm_time');
+$s2['custom_fields'] = [['key' => 'time', 'type' => 'text', 'text' => ['value' => '4:30 pm']]];
+notify_stripe($s2);
+expect(booking($t)['payment'] === 'paid' && booking($t)['review'] !== '' && booking($t)['book_time'] === '' && !job($t, 'confirmation') &&
+    booking($t2)['book_time'] === '16:30' && job($t2, 'confirmation'), 'A bare checkout time like 4:30 is held for staff, 4:30 pm is accepted');
+$p = paid_booking('5');
+$stripe->outcome = 'forbidden';
+expect(charge_no_show($p, 1, 1)['status'] === 'failed' && str_contains(no_show_charge($p)['error'], 'Nothing was charged'), 'A Stripe permission error is reported as not charged');
+$stripe->outcome = 'succeeded';

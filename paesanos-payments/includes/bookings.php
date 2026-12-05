@@ -4,8 +4,12 @@ defined('ABSPATH') || exit;
 
 const DETAIL_NAMES = ['book_date' => 'Date', 'book_time' => 'Time', 'party_size' => 'Party size'];
 
-function normalize_detail(string $key, string $value): ?string {
+function normalize_detail(string $key, string $value, bool $checkout = false): ?string {
     $value = trim($value);
+    // A guest typing "7:30" at checkout almost never means 7:30 am. Hold it for staff instead of guessing.
+    if ($checkout && $key === 'book_time' && preg_match('/^(0?[1-9]|1[01])(:[0-5][0-9])?$/D', $value)) {
+        return null;
+    }
     if ($value === '') {
         return '';
     }
@@ -91,7 +95,7 @@ function checkout_details(array $custom): array {
 function reconcile(array $row, array $details, array $issues): array {
     $merged = array_intersect_key($row, DETAIL_NAMES);
     foreach ($details as $key => $raw) {
-        $value = normalize_detail($key, $raw);
+        $value = normalize_detail($key, $raw, true);
         if ($value === null || ($row[$key] !== '' && $row[$key] !== $value)) {
             $issues[] = 'Check ' . DETAIL_NAMES[$key] . ' against the reservation book';
         } else {

@@ -57,6 +57,17 @@ function activate(): void {
             reviewed_by bigint unsigned DEFAULT NULL,
             PRIMARY KEY  (session_id),
             KEY booking (ref)",
+        'charges' => "ref char(32) NOT NULL,
+            environment varchar(8) NOT NULL,
+            guests int unsigned NOT NULL,
+            amount bigint NOT NULL,
+            status varchar(16) NOT NULL,
+            intent_id varchar(191) NOT NULL DEFAULT '',
+            error varchar(255) NOT NULL DEFAULT '',
+            created_by bigint unsigned NOT NULL,
+            created_at datetime NOT NULL,
+            updated_at datetime DEFAULT NULL,
+            PRIMARY KEY  (ref)",
         'mail' => "id bigint unsigned NOT NULL AUTO_INCREMENT,
             ref char(32) NOT NULL,
             kind varchar(16) NOT NULL,
@@ -81,6 +92,7 @@ function activate(): void {
             throw new \RuntimeException('Could not install reservation payment tables.');
         }
     }
+    update_option('paesanos_schema', SCHEMA_VERSION, false);
     add_role('paesanos_reservations', 'Reservation staff', ['read' => true, CAP => true]);
     get_role('administrator')->add_cap(CAP);
     if (!wp_next_scheduled(JOB_HOOK)) {

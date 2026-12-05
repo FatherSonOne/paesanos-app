@@ -13,8 +13,9 @@ const REPLY_TO = 'frankie@paesanositalian.com';
 const SENDER = 'Paesano’s Italian <reservations@paesanositalian.com>';
 const LIVE_LINK = 'https://buy.stripe.com/dRm6oJ8V1618cyn11s7N600';
 const JOB_HOOK = 'paesanos_reservation_mail';
+const SCHEMA_VERSION = 2;
 
-foreach (['store', 'bookings', 'payments', 'mail', 'admin'] as $module) {
+foreach (['store', 'bookings', 'payments', 'noshow', 'mail', 'admin'] as $module) {
     require_once __DIR__ . '/includes/' . $module . '.php';
 }
 function cfg(string $key, $default = '') {
@@ -67,6 +68,12 @@ function sdk(): void {
     require_once $path;
 }
 register_activation_hook(__FILE__, __NAMESPACE__ . '\\activate');
+// Updating the plugin files does not rerun activation, so add new tables on the next admin visit.
+add_action('admin_init', static function () {
+    if ((int) get_option('paesanos_schema', 1) < SCHEMA_VERSION) {
+        activate();
+    }
+});
 register_deactivation_hook(__FILE__, static function () {
     wp_clear_scheduled_hook(JOB_HOOK);
 });

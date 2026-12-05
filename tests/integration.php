@@ -59,16 +59,35 @@ function job(string $ref, string $kind): ?array {
 }
 class LocalStripe implements \Stripe\HttpClient\ClientInterface {
     public array $sessions = [];
+    public array $charges = [];
+    public string $outcome = 'succeeded';
+    public ?string $saved = 'off_session';
     public function request($method, $absUrl, $headers, $params, $hasFile, $apiMode = 'v1', $maxNetworkRetries = null) {
         $path = parse_url($absUrl, PHP_URL_PATH);
+        $status = 200;
         if ($path === '/v1/account') {
             $body = ['object' => 'account', 'id' => PAESANOS_ACCOUNT_ID];
         } elseif (str_starts_with($path, '/v1/checkout/sessions/')) {
             $body = $this->sessions[basename($path)];
+        } elseif ($method === 'get' && str_starts_with($path, '/v1/payment_intents/')) {
+            $body = ['object' => 'payment_intent', 'id' => basename($path), 'status' => 'succeeded', 'amount' => 5000,
+                'customer' => 'cus_fixture', 'payment_method' => 'pm_fixture', 'setup_future_usage' => $this->saved];
+        } elseif ($method === 'post' && $path === '/v1/payment_intents') {
+            $this->charges[] = ['params' => $params, 'headers' => $headers];
+            if ($this->outcome === 'offline') {
+                throw new \Stripe\Exception\ApiConnectionException('Simulated network failure.');
+            }
+            if ($this->outcome === 'declined') {
+                $status = 402;
+                $body = ['error' => ['type' => 'card_error', 'code' => 'card_declined', 'message' => 'Your card was declined.',
+                    'payment_intent' => ['object' => 'payment_intent', 'id' => 'pi_declined', 'status' => 'requires_payment_method']]];
+            } else {
+                $body = ['object' => 'payment_intent', 'id' => 'pi_noshow_' . count($this->charges), 'status' => 'succeeded', 'amount' => $params['amount']];
+            }
         } else {
             throw new \RuntimeException('Unexpected Stripe operation');
         }
-        return [json_encode($body), 200, []];
+        return [json_encode($body), $status, []];
     }
 }
 $stripe = new LocalStripe();
@@ -220,3 +239,52 @@ foreach ($children as $child) {
 }
 $count = $wpdb->get_var($wpdb->prepare('SELECT COUNT(*) FROM ' . table('mail') . " WHERE ref=%s AND kind='confirmation'", $parallel));
 expect((int) $count === 1 && booking($parallel)['payment'] === 'paid', 'Concurrent webhook processes commit one confirmation');
+
+function refused(callable $fn): bool {
+    try {
+        $fn();
+        return false;
+    } catch (\InvalidArgumentException | \RuntimeException $e) {
+        return str_contains($e->getMessage(), 'Nothing');
+    }
+}
+function paid_booking(string $party): string {
+    $ref = bin2hex(random_bytes(16));
+    create_request($ref, 'guest@example.test', ['party_size' => $party], 1);
+    notify_stripe(sample($ref, 'cs_' . $ref));
+    return $ref;
+}
+$n = paid_booking('6');
+expect(refused(fn() => charge_no_show($f, 1, 1)) && refused(fn() => charge_no_show($n, 7, 1)) && refused(fn() => charge_no_show($n, 0, 1)) &&
+    !$stripe->charges, 'No-show charge refuses unpaid bookings and counts outside the party size');
+$stripe->saved = null;
+expect(refused(fn() => charge_no_show($n, 2, 1)) && !$stripe->charges && !no_show_charge($n), 'No-show charge refuses a card that was not saved for later');
+$stripe->saved = 'off_session';
+$done = charge_no_show($n, 2, 1);
+$sent = $stripe->charges[0];
+expect($done['status'] === 'charged' && (int) $done['amount'] === 4000 && (int) $sent['params']['amount'] === 4000 &&
+    $sent['params']['customer'] === 'cus_fixture' && $sent['params']['payment_method'] === 'pm_fixture' &&
+    in_array($sent['params']['off_session'], [true, 'true'], true) && in_array($sent['params']['confirm'], [true, 'true'], true) &&
+    in_array('Idempotency-Key: paesanos/no-show/' . $n, $sent['headers'], true), 'No-show charge takes $20 per missing guest from the saved card');
+expect(refused(fn() => charge_no_show($n, 2, 1)) && count($stripe->charges) === 1, 'A booking can be charged for no-shows only once');
+$declined = paid_booking('4');
+$stripe->outcome = 'declined';
+expect(charge_no_show($declined, 1, 1)['status'] === 'failed' && refused(fn() => charge_no_show($declined, 1, 1)), 'Declined no-show charge is recorded and not retried');
+$offline = paid_booking('8');
+$stripe->outcome = 'offline';
+expect(charge_no_show($offline, 3, 1)['status'] === 'uncertain', 'Unconfirmed no-show charge is marked for staff');
+$stripe->outcome = 'succeeded';
+$count = count($stripe->charges);
+$retry = charge_no_show($offline, 5, 1);
+expect($retry['status'] === 'charged' && (int) $retry['guests'] === 3 && end($stripe->charges)['headers'] === $stripe->charges[$count - 1]['headers'] &&
+    (int) end($stripe->charges)['params']['amount'] === 6000, 'Retry repeats the original request with the same idempotency key');
+$_GET = ['attention' => 1];
+ob_start();
+screen();
+$screen = ob_get_clean();
+$_GET = [];
+expect(str_contains($screen, 'No-show charge failed') && str_contains($screen, 'Card declined') && !str_contains($screen, 'No-show charged'), 'Failed no-show charge appears under Needs attention');
+ob_start();
+screen();
+$screen = ob_get_clean();
+expect(str_contains($screen, 'No-show charged') && str_contains($screen, 'Charge no-shows'), 'Staff screen shows charge results and the charge form');

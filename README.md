@@ -33,7 +33,13 @@ Use the PAESANOS INC Large Party Reservation Deposit link, https://buy.stripe.co
 
 Use the Stripe PHP SDK to verify the raw webhook signature and retrieve the Checkout Session with account-specific credentials. Require the configured environment and Payment Link ID, known reference, payment mode, paid payment status and a total of exactly 5000 USD cents. On checkout.session.completed with an unpaid delayed method, wait for checkout.session.async_payment_succeeded and verify again. Flag asynchronous failure. Handle stale events without downgrading a paid request. Ignore unrelated links and route unmatched reservation payments to staff review.
 
-Normalize comparable staff and checkout fields to restaurant local time (America/New_York). Use an unambiguous checkout value to fill a missing date or time. Hold the confirmation for conflicts or ambiguous checkout details. Leave card entry and the existing no-show authorization with Stripe. Staff handle any later no-show charges manually.
+Normalize comparable staff and checkout fields to restaurant local time (America/New_York). Use an unambiguous checkout value to fill a missing date or time. Hold the confirmation for conflicts or ambiguous checkout details. Leave card entry and the existing no-show authorization with Stripe.
+
+## No-show charges
+
+After the reservation, staff compare the reservation book with who arrived, open the paid booking on **Reservation payments**, choose **Charge no-shows** and enter the number of missing guests. The plugin charges $20 per missing guest, up to the recorded party size, to the card saved at checkout. Each booking allows one charge. A declined card or a bank that needs the guest's approval is shown under **Needs attention**, and staff contact the guest. When Stripe doesn't confirm the result, **Retry the same charge** repeats the original request with the same idempotency key, so it can't charge twice.
+
+The charge needs the Payment Link to save the card for off-session use (`payment_intent_data.setup_future_usage = off_session`). Without that, the plugin refuses and charges nothing. The $50 booking fee is kept separately from the dinner bill and isn't refunded or applied.
 
 Use MySQL transactions and unique keys for event IDs, Checkout Session IDs and the automatic confirmation job per booking. Flag a second paid session against the same booking for review. A scheduled worker sends queued mail with a stable provider idempotency key. Retry transient failures inside the provider’s deduplication window. Reconcile uncertain sends outside that window before resending. Record bounces separately from payment state.
 
@@ -95,7 +101,7 @@ The plugin reads these constants from the environment-specific WordPress configu
 | `PAESANOS_MODE` | Defaults to `preview`. Use `test` on staging. Production uses `live` and the existing production URL. |
 | `PAESANOS_TEST_LINK` | Full test-mode Stripe Payment Link URL. |
 | `PAESANOS_ACCOUNT_ID`, `PAESANOS_LINK_ID` | The restaurant’s `acct_…` and the environment’s `plink_…`. |
-| `PAESANOS_STRIPE_KEY`, `PAESANOS_STRIPE_WEBHOOK_SECRET` | Environment-specific server key with account and Checkout Session read access, and endpoint signing secret. |
+| `PAESANOS_STRIPE_KEY`, `PAESANOS_STRIPE_WEBHOOK_SECRET` | Environment-specific server key with account and Checkout Session read access and PaymentIntents write access for no-show charges, and endpoint signing secret. |
 | `PAESANOS_FIELD_MAP` | PHP array mapping verified checkout keys to `book_date`, `book_time`, `party_size`, or `ignore`. Unmapped populated fields hold confirmation for review. Use separate fields for direct mapping. Ambiguous free-text entries require review against the book. |
 | `PAESANOS_SEND_EMAIL` | Defaults to boolean false. With sending off, email is captured for preview. Captured messages stay previews if sending is later enabled. |
 | `PAESANOS_RESEND_KEY`, `PAESANOS_RESEND_WEBHOOK_SECRET` | Resend API key and signing secret for delivery events. Authenticate the sender domain before enabling outbound email. |

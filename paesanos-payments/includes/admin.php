@@ -106,6 +106,9 @@ add_action('admin_post_paesanos_action', static function () {
             case 'retry':
                 retry_message((int) $id, $input['decision'] ?? '', trim($input['provider_id'] ?? ''));
                 break;
+            case 'no_show':
+                charge_no_show($id, (int) ($input['guests'] ?? 0), get_current_user_id());
+                break;
             case 'ack':
                 checked($wpdb->update(table('sessions'), ['reviewed_by' => get_current_user_id()], ['session_id' => $id, 'environment' => mode()]));
                 break;
@@ -159,7 +162,8 @@ function screen(): void {
     $where = $wpdb->prepare('b.environment=%s', $env);
     if ($attention) {
         $where .= " AND (b.review<>'' OR EXISTS (SELECT 1 FROM $mail m WHERE m.ref=b.ref AND m.state IN ('failed','bounced','uncertain'))
-            OR EXISTS (SELECT 1 FROM $sessions s WHERE s.ref=b.ref AND s.issue<>'' AND s.reviewed_by IS NULL))";
+            OR EXISTS (SELECT 1 FROM $sessions s WHERE s.ref=b.ref AND s.issue<>'' AND s.reviewed_by IS NULL)
+            OR EXISTS (SELECT 1 FROM " . table('charges') . " c WHERE c.ref=b.ref AND c.status IN ('failed','uncertain')))";
     }
     $rows = $wpdb->get_results($wpdb->prepare("SELECT b.* FROM $book b WHERE $where ORDER BY b.created_at DESC,b.ref LIMIT 21 OFFSET %d", ($page - 1) * 20), ARRAY_A);
     echo '<div class="wrap"><h1>Reservation payments</h1>';
@@ -211,6 +215,7 @@ function screen(): void {
             details_inputs($row);
             echo ' <button class="button">Confirm reviewed details</button></form>';
         }
+        display_no_show($row);
         echo '</td><td>';
         display_mail($jobs['request'] ?? null, 'Pending');
         echo '</td><td>';

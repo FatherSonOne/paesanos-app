@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Paesano’s Reservation Payments
  * Description: Staff payment requests and verified reservation confirmations.
- * Version: 0.1.0
+ * Version: 0.2.0
  * Requires PHP: 8.1
  */
 namespace Paesanos\Reservations;
@@ -13,9 +13,9 @@ const REPLY_TO = 'frankie@paesanositalian.com';
 const SENDER = 'Paesano’s Italian <reservations@paesanositalian.com>';
 const LIVE_LINK = 'https://buy.stripe.com/dRm6oJ8V1618cyn11s7N600';
 const JOB_HOOK = 'paesanos_reservation_mail';
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
-foreach (['store', 'bookings', 'payments', 'noshow', 'mail', 'admin'] as $module) {
+foreach (['store', 'bookings', 'payments', 'noshow', 'mail', 'customers', 'admin'] as $module) {
     require_once __DIR__ . '/includes/' . $module . '.php';
 }
 function cfg(string $key, $default = '') {

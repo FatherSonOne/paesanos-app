@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Paesano’s Reservation Payments
  * Description: Staff payment requests and verified reservation confirmations.
- * Version: 0.2.0
+ * Version: 0.2.1
  * Requires PHP: 8.1
  */
 namespace Paesanos\Reservations;

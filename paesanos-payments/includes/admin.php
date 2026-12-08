@@ -51,11 +51,11 @@ function send_frankie_test(string $id): void {
     wp_safe_redirect(page_url(['staff_test' => $id]), 303);
     exit;
 }
-function details_inputs(array $values = [], array $readonly = []): void {
+function details_inputs(array $values = [], array $readonly = [], bool $required = true): void {
     foreach (['book_date' => 'date', 'book_time' => 'time', 'party_size' => 'number'] as $key => $type) {
         echo '<label>' . esc_html(DETAIL_NAMES[$key]) . ' <input type="' . esc_attr($type) . '" name="' . esc_attr($key) .
             '" value="' . esc_attr($values[$key] ?? '') . '"' . ($type === 'number' ? ' min="1" max="9999"' : '') .
-            (in_array($key, $readonly, true) ? ' readonly' : '') . '></label> ';
+            (in_array($key, $readonly, true) ? ' readonly' : '') . ($required ? ' required' : '') . '></label> ';
     }
 }
 function guest_inputs(array $values = []): void {
@@ -75,7 +75,7 @@ function edit_form(array $row): void {
         echo '<p class="description">The guest has paid, so the email is locked.</p>';
     }
     echo '<p>';
-    details_inputs($row, $locked_size ? ['party_size'] : []);
+    details_inputs($row, $locked_size ? ['party_size'] : [], !is_trial($row));
     echo '</p>';
     if ($locked_size) {
         echo '<p class="description">A no-show charge was made, so the party size is locked.</p>';
@@ -136,9 +136,13 @@ add_action('admin_post_paesanos_action', static function () {
                 create_request($id, REPLY_TO, [], get_current_user_id(), true);
                 break;
             case 'create':
+                require_details($input);
                 create_request($id, trim($input['recipient'] ?? ''), $input, get_current_user_id());
                 break;
             case 'edit':
+                if (!is_trial(booking($id) ?? [])) {
+                    require_details($input);
+                }
                 $notice = update_booking($id, $input, get_current_user_id());
                 $back = page_url(['saved' => $notice === 'Saved.' ? 1 : 'resent']);
                 break;
@@ -272,9 +276,9 @@ function screen(): void {
         echo '<option value="' . esc_attr($c['email']) . '">' . esc_html($c['name']) . '</option>';
         $lookup[$c['email']] = ['name' => $c['name'], 'phone' => $c['phone']];
     }
-    echo '</datalist><details style="margin:12px 0"><summary>Add reservation details (optional)</summary><p>';
+    echo '</datalist><p>';
     details_inputs();
-    echo '</p></details><button class="button button-primary">Send payment link</button></form>';
+    echo '</p><button class="button button-primary">Send payment link</button></form>';
     // Fill in the name and phone of a saved customer once their email is chosen. Typed values are kept.
     echo '<script>(function(){var c=' . wp_json_encode($lookup, JSON_HEX_TAG | JSON_HEX_AMP) . ';var e=document.getElementById("paesanos-recipient");
         e.addEventListener("change",function(){var g=c[e.value.trim().toLowerCase()];if(!g){return;}["guest_name","phone"].forEach(function(k){

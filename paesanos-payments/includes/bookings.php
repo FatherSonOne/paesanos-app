@@ -26,6 +26,14 @@ function normalize_detail(string $key, string $value, bool $checkout = false): ?
     }
     return null;
 }
+// Staff must record the date, time and party size when sending or editing a request. The $1 test is exempt.
+function require_details(array $input): void {
+    foreach (DETAIL_NAMES as $key => $name) {
+        if (trim((string) ($input[$key] ?? '')) === '') {
+            throw new \InvalidArgumentException("Enter the reservation $name.");
+        }
+    }
+}
 function staff_details(array $input): array {
     $result = [];
     foreach (DETAIL_NAMES as $key => $name) {

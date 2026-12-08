@@ -450,3 +450,18 @@ customers_screen();
 $list = ob_get_clean();
 delete_customer($id);
 expect(str_contains($list, 'Bianchi family') && str_contains($list, 'New request') && !customer($id) && booking($named), 'The Customers page lists guests, and deleting one keeps past requests');
+$missing = 0;
+foreach (['book_date', 'book_time', 'party_size'] as $key) {
+    $input = ['book_date' => '2027-01-02', 'book_time' => '18:00', 'party_size' => '12', $key => ' '];
+    try {
+        require_details($input);
+    } catch (\InvalidArgumentException $e) {
+        $missing++;
+    }
+}
+require_details(['book_date' => '2027-01-02', 'book_time' => '18:00', 'party_size' => '12']);
+ob_start();
+screen();
+$page = ob_get_clean();
+expect($missing === 3 && preg_match_all('/name="(book_date|book_time|party_size)"[^>]*required/', $page) >= 3 && !str_contains($page, '(optional)'),
+    'Date, time and party size are required to send a request');

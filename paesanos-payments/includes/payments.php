@@ -67,7 +67,8 @@ function apply_session(string $event_id, string $type, array $s): void {
                 $issue = 'Second payment for this booking. Review in Stripe.';
             } elseif (!$row['paid_session']) {
                 [$merged, $review] = reconcile($row, $details, $problems);
-                $changes = $merged + ['payment' => 'paid', 'paid_session' => $s['id'], 'review' => $review];
+                // A payment on an archived request brings it back into the list.
+                $changes = $merged + ['payment' => 'paid', 'paid_session' => $s['id'], 'review' => $review, 'archived_at' => null];
                 checked($wpdb->update(table('bookings'), $changes, ['ref' => $ref]));
                 if ($review === '') {
                     enqueue(array_replace($row, $changes), 'confirmation');

@@ -355,3 +355,98 @@ $p = paid_booking('5');
 $stripe->outcome = 'forbidden';
 expect(charge_no_show($p, 1, 1)['status'] === 'failed' && str_contains(no_show_charge($p)['error'], 'Nothing was charged'), 'A Stripe permission error is reported as not charged');
 $stripe->outcome = 'succeeded';
+
+// Requests log: guest names, edits, archive and saved customers.
+$transport = 'ok';
+$named = bin2hex(random_bytes(16));
+create_request($named, $email, ['guest_name' => 'Rossi <b>party</b>', 'phone' => '(813) 555-0100', 'party_size' => '12'], 1);
+$c = $wpdb->get_row($wpdb->prepare('SELECT * FROM ' . table('customers') . ' WHERE email=%s', $email), ARRAY_A);
+expect(booking($named)['guest_name'] === 'Rossi party' && booking($named)['phone'] === '(813) 555-0100' && $c && $c['phone'] === '(813) 555-0100',
+    'A request saves the guest name and phone and remembers the customer');
+$badPhone = bin2hex(random_bytes(16));
+try {
+    create_request($badPhone, $email, ['phone' => 'call me'], 1);
+} catch (\InvalidArgumentException $e) {
+}
+expect(!booking($badPhone), 'A request with an unreadable phone number is refused');
+create_request(bin2hex(random_bytes(16)), strtoupper($email), [], 1);
+$c = $wpdb->get_row($wpdb->prepare('SELECT * FROM ' . table('customers') . ' WHERE email=%s', $email), ARRAY_A);
+expect($c['name'] === 'Rossi party' && $c['phone'] === '(813) 555-0100' && (int) $wpdb->get_var('SELECT COUNT(*) FROM ' . table('customers')) === 1,
+    'A later request without a name or phone keeps the saved customer details');
+expect(!$wpdb->get_var($wpdb->prepare('SELECT COUNT(*) FROM ' . table('customers') . ' WHERE email=%s', REPLY_TO)), '$1 tests are not saved as customers');
+
+$typo = bin2hex(random_bytes(16));
+create_request($typo, 'gues@example.test', ['party_size' => '20'], 1);
+send_job((int) job($typo, 'request')['id']);
+expect(job($typo, 'request')['state'] === 'failed', 'A request to an address outside the allowlist fails');
+$sends = [];
+expect(update_booking($typo, ['recipient' => $email, 'guest_name' => 'Fixed', 'phone' => '', 'party_size' => '18'], 1) !== 'Saved.', 'Fixing the email reports a resend');
+$j = job($typo, 'request');
+$payload = json_decode($j['payload'], true);
+expect($j['state'] === 'queued' && (int) $j['generation'] === 2 && $j['provider_id'] === null && $payload['to'] === [$email] &&
+    str_contains($payload['text'], 'Party of 18') && in_array(['name' => 'generation', 'value' => '2'], $payload['tags'], true),
+    'Editing a failed request rebuilds the email for the new address and details');
+send_job((int) job($typo, 'request')['id']);
+expect(count($sends) === 1 && $sends[0]['headers']['Idempotency-Key'] === "paesanos/$typo/request/2" && job($typo, 'request')['state'] === 'sent',
+    'The corrected request is sent once under a new send key');
+update_booking($typo, ['recipient' => $email, 'guest_name' => 'Fixed', 'party_size' => '18'], 1);
+expect(job($typo, 'request')['state'] === 'sent' && (int) job($typo, 'request')['generation'] === 2, 'Saving without changes does not email the guest again');
+update_booking($typo, ['recipient' => $email, 'guest_name' => 'Fixed', 'party_size' => '18', 'resend' => '1'], 1);
+expect(job($typo, 'request')['state'] === 'queued' && (int) job($typo, 'request')['generation'] === 3, 'Staff can choose to resend an updated request');
+$wpdb->update(table('mail'), ['state' => 'sending', 'first_try' => gmdate('Y-m-d H:i:s')], ['ref' => $typo, 'kind' => 'request']);
+expect(refused(fn() => update_booking($typo, ['recipient' => 'other@example.test'], 1)) && booking($typo)['recipient'] === $email,
+    'An email change waits while the last email is still being sent');
+
+expect(refused(fn() => update_booking($n, ['recipient' => 'new@example.test', 'party_size' => '6'], 1)) && booking($n)['recipient'] === $email,
+    'The email of a paid booking cannot be changed');
+expect(refused(fn() => update_booking($n, ['recipient' => $email, 'party_size' => '9'], 1)) && booking($n)['party_size'] === '6',
+    'The party size is locked after a no-show charge');
+$paid = paid_booking('10');
+$before = $wpdb->get_row($wpdb->prepare('SELECT payment,paid_session FROM ' . table('bookings') . ' WHERE ref=%s', $paid), ARRAY_A);
+$confirmations = (int) $wpdb->get_var('SELECT COUNT(*) FROM ' . table('mail') . " WHERE kind='confirmation'");
+update_booking($paid, ['recipient' => $email, 'guest_name' => 'Late change', 'phone' => '813 555 0199', 'party_size' => '8', 'book_time' => '19:00'], 1);
+$after = booking($paid);
+expect($after['party_size'] === '8' && $after['book_time'] === '19:00' && $after['payment'] === $before['payment'] &&
+    $after['paid_session'] === $before['paid_session'] && (int) $wpdb->get_var('SELECT COUNT(*) FROM ' . table('mail') . " WHERE kind='confirmation'") === $confirmations &&
+    refused(fn() => charge_no_show($paid, 9, 1)), 'A paid booking can be edited without touching payment records, and the new party size caps no-shows');
+
+$hidden = bin2hex(random_bytes(16));
+create_request($hidden, $email, ['guest_name' => 'Archive Me'], 1);
+set_archived($hidden, true);
+ob_start();
+screen();
+$all = ob_get_clean();
+$_GET = ['view' => 'archived'];
+ob_start();
+screen();
+$arch = ob_get_clean();
+$_GET = [];
+$table = strstr($all, '<h2>Requests</h2>');
+expect(!str_contains($table, 'Archive Me') && str_contains($arch, 'Archive Me') && str_contains($arch, 'Restore'), 'Archived requests leave the list and appear under Archived');
+notify_stripe(sample($hidden, 'cs_archived'));
+expect(booking($hidden)['payment'] === 'paid' && booking($hidden)['archived_at'] === null, 'A payment on an archived request brings it back');
+expect(str_contains($all, 'Rossi party') && str_contains($all, '(813) 555-0100') && str_contains($all, 'paesanos-customers') &&
+    !str_contains($all, '<b>party</b>'), 'Requests show the guest name and phone, and the form offers saved customers');
+$_GET = ['edit' => $n];
+ob_start();
+screen();
+$form = ob_get_clean();
+$_GET = [];
+expect(str_contains($form, 'email is locked') && str_contains($form, 'party size is locked') && !str_contains($form, 'Email the updated payment request'),
+    'The edit form explains what is locked after payment and a no-show charge');
+
+save_customer(0, ['email' => 'New@Example.test', 'name' => 'Bianchi', 'phone' => '+1 813 555 0101']);
+$id = (int) $wpdb->get_var($wpdb->prepare('SELECT id FROM ' . table('customers') . ' WHERE email=%s', 'new@example.test'));
+$dupe = false;
+try {
+    save_customer($id, ['email' => $email, 'name' => 'Bianchi']);
+} catch (\InvalidArgumentException $e) {
+    $dupe = true;
+}
+save_customer($id, ['email' => 'new@example.test', 'name' => 'Bianchi family', 'phone' => '']);
+expect($dupe && customer($id)['name'] === 'Bianchi family' && customer($id)['phone'] === '', 'Staff can add and edit customers, and emails stay unique');
+ob_start();
+customers_screen();
+$list = ob_get_clean();
+delete_customer($id);
+expect(str_contains($list, 'Bianchi family') && str_contains($list, 'New request') && !customer($id) && booking($named), 'The Customers page lists guests, and deleting one keeps past requests');

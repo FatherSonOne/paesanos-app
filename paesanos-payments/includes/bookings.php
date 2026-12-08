@@ -46,18 +46,23 @@ function create_request(string $ref, string $email, array $details, int $staff, 
     if ($trial && (!trial_ready() || $email !== REPLY_TO)) {
         throw new \InvalidArgumentException('The $1 test is not configured. Nothing was sent.');
     }
+    $name = clean_name((string) ($details['guest_name'] ?? ''));
+    $phone = clean_phone((string) ($details['phone'] ?? ''));
     $details = staff_details($details);
-    atomic(function () use ($wpdb, $ref, $email, $details, $staff, $trial) {
+    atomic(function () use ($wpdb, $ref, $email, $details, $staff, $trial, $name, $phone) {
         $sql = 'INSERT INTO ' . table('bookings') .
-            ' (ref,environment,recipient,created_by,created_at,book_date,book_time,party_size,trial)
-              VALUES (%s,%s,%s,%d,UTC_TIMESTAMP(),%s,%s,%s,%d) ON DUPLICATE KEY UPDATE ref=ref';
-        checked($wpdb->query($wpdb->prepare($sql, $ref, mode(), $email, $staff, ...[...array_values($details), (int) $trial])));
+            ' (ref,environment,recipient,created_by,created_at,book_date,book_time,party_size,trial,guest_name,phone)
+              VALUES (%s,%s,%s,%d,UTC_TIMESTAMP(),%s,%s,%s,%d,%s,%s) ON DUPLICATE KEY UPDATE ref=ref';
+        checked($wpdb->query($wpdb->prepare($sql, $ref, mode(), $email, $staff, ...[...array_values($details), (int) $trial, $name, $phone])));
         $row = booking($ref, true);
         if ($row['recipient'] !== $email || (int) $row['created_by'] !== $staff || $row['environment'] !== mode() || (bool) $row['trial'] !== $trial) {
             throw new \RuntimeException('Request reference already used.');
         }
         if ($row['payment'] === 'awaiting') {
             enqueue($row, 'request');
+        }
+        if (!$trial) {
+            remember_customer($email, $name, $phone);
         }
     });
 }
@@ -116,4 +121,75 @@ function release_booking(string $ref, array $input, int $staff): void {
         checked($wpdb->update(table('bookings'), $changes, ['ref' => $ref]));
         enqueue(array_replace($row, $changes), 'confirmation');
     });
+}
+// Staff edits to a request. The email can change only before payment, and the party size is fixed once a
+// no-show charge exists because it caps that charge. Stripe payment records are never touched here.
+function update_booking(string $ref, array $input, int $staff): string {
+    global $wpdb;
+    $name = clean_name((string) ($input['guest_name'] ?? ''));
+    $phone = clean_phone((string) ($input['phone'] ?? ''));
+    $details = staff_details($input);
+    return atomic(function () use ($wpdb, $ref, $input, $name, $phone, $details) {
+        $row = preg_match('/^[a-f0-9]{32}$/D', $ref) ? booking($ref, true) : null;
+        if (!$row || $row['environment'] !== mode()) {
+            throw new \InvalidArgumentException('Unknown request.');
+        }
+        $email = trim((string) ($input['recipient'] ?? $row['recipient']));
+        $email_changed = strtolower($email) !== strtolower($row['recipient']);
+        if ($email_changed && ($row['payment'] !== 'awaiting' || is_trial($row))) {
+            throw new \InvalidArgumentException('The email can only be changed before the guest pays. Nothing was saved.');
+        }
+        if ($email_changed && (!is_email($email) || strlen($email) > 254)) {
+            throw new \InvalidArgumentException('Enter a valid guest email address. Nothing was saved.');
+        }
+        if ($details['party_size'] !== $row['party_size'] && no_show_charge($ref)) {
+            throw new \InvalidArgumentException('The party size is locked after a no-show charge. Nothing was saved.');
+        }
+        $changes = $details + ['guest_name' => $name, 'phone' => $phone, 'recipient' => $email];
+        checked($wpdb->update(table('bookings'), $changes, ['ref' => $ref]));
+        $row = array_replace($row, $changes);
+        if (!is_trial($row)) {
+            remember_customer($email, $name, $phone);
+        }
+        $job = $wpdb->get_row($wpdb->prepare('SELECT * FROM ' . table('mail') . " WHERE ref=%s AND kind='request' FOR UPDATE", $ref), ARRAY_A);
+        $failed = $job && in_array($job['state'], ['failed', 'bounced'], true);
+        if ($row['payment'] !== 'awaiting' || !($email_changed || $failed || !empty($input['resend']))) {
+            return 'Saved.';
+        }
+        resend_request($row, $job);
+        return 'Saved. The payment request was sent again to ' . $email . '.';
+    });
+}
+// Rebuilds the payment request from the current booking details and queues it under a new send key.
+function resend_request(array $row, ?array $job): void {
+    global $wpdb;
+    if (!$job) {
+        enqueue($row, 'request');
+        return;
+    }
+    // A send that may already be with the provider has to settle first, or the guest could get two emails.
+    if ($job['state'] === 'sending' || $job['state'] === 'uncertain' || ($job['state'] === 'queued' && $job['first_try'])) {
+        throw new \InvalidArgumentException('The last email is still being sent. Wait a minute and try again. Nothing was saved.');
+    }
+    $generation = $job['state'] === 'queued' ? (int) $job['generation'] : (int) $job['generation'] + 1;
+    $payload = email_payload($row, 'request');
+    foreach ($payload['tags'] as &$tag) {
+        if ($tag['name'] === 'generation') {
+            $tag['value'] = (string) $generation;
+        }
+    }
+    unset($tag);
+    checked($wpdb->update(table('mail'), [
+        'state' => sending_enabled() ? 'queued' : 'preview', 'payload' => wp_json_encode($payload, JSON_THROW_ON_ERROR),
+        'generation' => $generation, 'attempts' => 0, 'first_try' => null, 'next_try' => gmdate('Y-m-d H:i:s'),
+        'provider_id' => null, 'last_error' => '',
+    ], ['id' => $job['id']]));
+}
+function set_archived(string $ref, bool $archived): void {
+    global $wpdb;
+    $row = preg_match('/^[a-f0-9]{32}$/D', $ref) ? booking($ref) : null;
+    if (!$row || $row['environment'] !== mode()) {
+        throw new \InvalidArgumentException('Unknown request.');
+    }
+    checked($wpdb->update(table('bookings'), ['archived_at' => $archived ? gmdate('Y-m-d H:i:s') : null], ['ref' => $ref]));
 }

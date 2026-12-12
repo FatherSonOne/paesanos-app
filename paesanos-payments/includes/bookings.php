@@ -190,7 +190,7 @@ function resend_request(array $row, ?array $job): void {
     checked($wpdb->update(table('mail'), [
         'state' => sending_enabled() ? 'queued' : 'preview', 'payload' => wp_json_encode($payload, JSON_THROW_ON_ERROR),
         'generation' => $generation, 'attempts' => 0, 'first_try' => null, 'next_try' => gmdate('Y-m-d H:i:s'),
-        'provider_id' => null, 'last_error' => '',
+        'provider_id' => null, 'last_error' => '', 'opened_at' => null, 'clicked_at' => null,
     ], ['id' => $job['id']]));
 }
 function set_archived(string $ref, bool $archived): void {

@@ -140,6 +140,9 @@ function delivery_hook(\WP_REST_Request $req) {
     $event = json_decode($req->get_body(), true);
     $type = $event['type'] ?? '';
     $provider = $event['data']['email_id'] ?? '';
+    if ($provider && in_array($type, ['email.opened', 'email.clicked'], true)) {
+        return record_engagement($type, $provider);
+    }
     if (!$provider || !in_array($type, ['email.delivered', 'email.bounced', 'email.failed', 'email.suppressed'], true)) {
         return rest_ensure_response(['received' => true]);
     }
@@ -176,4 +179,12 @@ function delivery_hook(\WP_REST_Request $req) {
     $changed = $wpdb->query($wpdb->prepare("UPDATE $mail m JOIN $book b ON b.ref=m.ref SET m.state=%s,m.last_error=%s
         WHERE m.provider_id=%s AND b.environment=%s AND m.state IN ('sent','delivered')", $state, $state === 'bounced' ? $type : '', $provider, mode()));
     return $changed === false ? new \WP_Error('database', 'Retry delivery event.', ['status' => 503]) : rest_ensure_response(['received' => true]);
+}
+// Keep the first open and first click. A click implies the email was opened.
+function record_engagement(string $type, string $provider) {
+    global $wpdb;
+    $set = 'm.opened_at=COALESCE(m.opened_at,UTC_TIMESTAMP())' . ($type === 'email.clicked' ? ',m.clicked_at=COALESCE(m.clicked_at,UTC_TIMESTAMP())' : '');
+    $changed = $wpdb->query($wpdb->prepare('UPDATE ' . table('mail') . ' m JOIN ' . table('bookings') . " b ON b.ref=m.ref SET $set
+        WHERE m.provider_id=%s AND b.environment=%s", $provider, mode()));
+    return $changed === false ? new \WP_Error('database', 'Retry engagement event.', ['status' => 503]) : rest_ensure_response(['received' => true]);
 }

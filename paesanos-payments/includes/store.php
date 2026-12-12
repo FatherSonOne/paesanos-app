@@ -92,6 +92,8 @@ function activate(): void {
             first_try datetime DEFAULT NULL,
             next_try datetime NOT NULL,
             last_error varchar(255) NOT NULL DEFAULT '',
+            opened_at datetime DEFAULT NULL,
+            clicked_at datetime DEFAULT NULL,
             PRIMARY KEY  (id),
             UNIQUE KEY logical_message (ref,kind),
             UNIQUE KEY provider_id (provider_id),

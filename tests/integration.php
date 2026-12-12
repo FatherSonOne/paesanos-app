@@ -220,6 +220,16 @@ send_job((int) $early['id']);
 $tags = ['booking' => $c, 'kind' => 'confirmation', 'generation' => '1'];
 expect(delivery('email.delivered', 'msg_early', true, $tags) === 200 &&
     job($c, 'confirmation')['state'] === 'delivered', 'Delivery after an acceptance timeout settles the original message');
+expect(delivery('email.opened', 'msg_early', false) === 400 && !job($c, 'confirmation')['opened_at'], 'Unsigned open event is rejected');
+expect(delivery('email.opened', 'msg_early') === 200 && job($c, 'confirmation')['opened_at'] && !job($c, 'confirmation')['clicked_at'] &&
+    job($c, 'confirmation')['state'] === 'delivered', 'Signed open event records the first open time');
+$wpdb->update(table('mail'), ['opened_at' => '2026-01-01 00:00:00'], ['id' => job($c, 'confirmation')['id']]);
+expect(delivery('email.clicked', 'msg_early') === 200 && job($c, 'confirmation')['opened_at'] === '2026-01-01 00:00:00' &&
+    job($c, 'confirmation')['clicked_at'], 'Click event records the first click and keeps the first open');
+expect(delivery('email.opened', 'msg_unknown') === 200, 'Open event for an unknown email is acknowledged');
+ob_start();
+screen();
+expect(str_contains(ob_get_clean(), 'Clicked Pay button'), 'Staff screen shows when a guest clicked');
 send_job((int) job($b, 'request')['id']);
 expect(job($b, 'request')['state'] === 'closed', 'An already-paid booking receives no queued payment reminder');
 

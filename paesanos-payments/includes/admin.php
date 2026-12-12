@@ -107,7 +107,8 @@ function retry_message(int $id, string $decision, string $provider): void {
             }
             unset($tag);
             $changes = ['state' => 'queued', 'payload' => wp_json_encode($payload, JSON_THROW_ON_ERROR), 'generation' => $row['generation'] + 1, 'first_try' => null,
-                'next_try' => gmdate('Y-m-d H:i:s'), 'provider_id' => null, 'last_error' => ''];
+                'next_try' => gmdate('Y-m-d H:i:s'), 'provider_id' => null, 'last_error' => '',
+                'opened_at' => null, 'clicked_at' => null];
         } else {
             throw new \InvalidArgumentException('Verify the email provider record before retrying.');
         }
@@ -188,6 +189,12 @@ function display_mail(?array $job, string $default): void {
     $labels = ['closed' => 'Closed', 'preview' => 'Email preview', 'sent' => 'Sent', 'delivered' => 'Delivered', 'failed' => 'Failed',
         'queued' => 'Queued', 'sending' => 'Sending', 'bounced' => 'Delivery failed', 'uncertain' => 'Check provider'];
     echo esc_html($labels[$job['state']] ?? $job['state']);
+    // Opens come from a tracking image, so Apple Mail and inbox scanners can report one nobody saw.
+    foreach (['opened_at' => 'Opened', 'clicked_at' => 'Clicked Pay button'] as $column => $label) {
+        if (!empty($job[$column])) {
+            echo '<br><small>' . esc_html($label . ' ' . get_date_from_gmt($job[$column], 'M j, g:i a')) . '</small>';
+        }
+    }
     if ($job['last_error']) {
         echo '<p>' . esc_html($job['last_error']) . '</p>';
     }
